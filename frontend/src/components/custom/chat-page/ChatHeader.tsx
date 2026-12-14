@@ -8,6 +8,8 @@ import {
   Radio,
   Mic,
   MicOff,
+  Video,
+  VideoOff,
   PanelRight,
   MoreVertical,
   Info,
@@ -60,9 +62,12 @@ interface ChatHeaderProps {
   huddleUsers: Array<{ id: number; name: string; avatar: string }>;
   isHuddleActive: boolean;
   startHuddle: () => void;
+  startVideoHuddle?: () => void;
   stopHuddle: () => void;
   isMuted?: boolean;
   onToggleMute?: () => void;
+  isCameraOn?: boolean;
+  onToggleCamera?: () => void;
   speakingUserIds?: number[];
   connectionDetails?: Record<number, ConnectionDetail>;
   isUsingSfu?: boolean;
@@ -81,9 +86,12 @@ export default function ChatHeader({
   huddleUsers,
   isHuddleActive,
   startHuddle,
+  startVideoHuddle,
   stopHuddle,
   isMuted = false,
   onToggleMute,
+  isCameraOn = false,
+  onToggleCamera,
   speakingUserIds = [],
   connectionDetails,
   isUsingSfu,
@@ -251,6 +259,60 @@ export default function ChatHeader({
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
                   <span className="font-mono text-xs">{isMuted ? 'Unmute microphone' : 'Mute microphone'}</span>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+
+          {/* Inline Camera Toggle (when in huddle) */}
+          {isHuddleActive && onToggleCamera && (
+            <TooltipProvider delayDuration={150}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={onToggleCamera}
+                    className={cn(
+                      'size-10 sm:size-8 rounded-full flex items-center justify-center transition-all',
+                      isCameraOn
+                        ? 'bg-live text-live-foreground shadow-key'
+                        : 'key text-muted-foreground hover:text-foreground'
+                    )}
+                    aria-label={isCameraOn ? 'Turn camera off' : 'Turn camera on'}
+                    aria-pressed={isCameraOn}
+                  >
+                    {isCameraOn ? (
+                      <Video className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                    ) : (
+                      <VideoOff className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <span className="font-mono text-xs">
+                    {isCameraOn ? 'Turn camera off' : 'Turn camera on'}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+
+          {/* Voice / Video Action Buttons */}
+          {!isHuddleActive && startVideoHuddle && huddleUsers.length === 0 && (
+            <TooltipProvider delayDuration={150}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={startVideoHuddle}
+                    className="size-10 sm:size-8 rounded-full key flex items-center justify-center text-primary hover:bg-accent transition-all"
+                    aria-label="Start video call"
+                  >
+                    <Video className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <span className="font-mono text-xs">Start video call</span>
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>

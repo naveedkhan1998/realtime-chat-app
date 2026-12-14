@@ -85,6 +85,11 @@ export default function ChatWindow({
     huddleChatId,
     startHuddle,
     stopHuddle,
+    remoteStreams,
+    localVideoStream,
+    isCameraOn,
+    toggleCamera,
+    videoQualityTier,
     connectionDetails,
     isUsingSfu,
     sfuStats,
@@ -410,9 +415,12 @@ export default function ChatWindow({
             huddleUsers={huddleUsers as any}
             isHuddleActive={isHuddleActiveInThisChat}
             startHuddle={() => startHuddle(activeChat)}
+            startVideoHuddle={() => startHuddle(activeChat, { withVideo: true })}
             stopHuddle={stopHuddle}
             isMuted={isMuted}
             onToggleMute={toggleMute}
+            isCameraOn={isCameraOn}
+            onToggleCamera={toggleCamera}
             speakingUserIds={speakingUserIds}
             connectionDetails={connectionDetails}
             isUsingSfu={isUsingSfu}
@@ -426,11 +434,19 @@ export default function ChatWindow({
             participants={huddleUsers as any}
             isInHuddle={isHuddleActiveInThisChat}
             onJoinHuddle={() => startHuddle(activeChat)}
+            onJoinVideoHuddle={() =>
+              startHuddle(activeChat, { withVideo: true })
+            }
             onLeaveHuddle={stopHuddle}
             isMuted={isMuted}
             onToggleMute={toggleMute}
             isDeafened={isDeafened}
             onToggleDeafen={toggleDeafen}
+            isCameraOn={isCameraOn}
+            onToggleCamera={toggleCamera}
+            localVideoStream={localVideoStream}
+            remoteStreams={remoteStreams}
+            videoQualityTier={videoQualityTier}
             speakingUserIds={speakingUserIds}
             volumeLevels={volumeLevels}
             connectionDetails={connectionDetails}

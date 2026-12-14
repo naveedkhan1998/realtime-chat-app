@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mic,
   MicOff,
+  Video,
+  VideoOff,
   Headphones,
   Phone,
   PhoneOff,
@@ -32,11 +34,17 @@ interface ChatHuddleStageProps {
   participants: Array<{ id: number; name: string; avatar: string }>;
   isInHuddle: boolean;
   onJoinHuddle: () => void;
+  onJoinVideoHuddle?: () => void;
   onLeaveHuddle: () => void;
   isMuted: boolean;
   onToggleMute: () => void;
   isDeafened: boolean;
   onToggleDeafen: () => void;
+  isCameraOn?: boolean;
+  onToggleCamera?: () => void;
+  localVideoStream?: MediaStream | null;
+  remoteStreams?: Array<{ userId: number; stream: MediaStream }>;
+  videoQualityTier?: '720p' | '360p' | '270p';
   speakingUserIds: number[];
   volumeLevels: Record<number, number>;
   connectionDetails?: Record<number, any>;
@@ -45,16 +53,52 @@ interface ChatHuddleStageProps {
   currentUserId: number;
 }
 
+function HuddleVideoElement({
+  stream,
+  mirrored = false,
+}: {
+  stream: MediaStream;
+  mirrored?: boolean;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    el.play().catch(() => {});
+  }, [stream]);
+
+  return (
+    <video
+      ref={videoRef}
+      autoPlay
+      playsInline
+      muted
+      className={cn(
+        'w-full h-full object-cover',
+        mirrored && 'scale-x-[-1]'
+      )}
+    />
+  );
+}
+
 export default function ChatHuddleStage({
   roomId,
   participants,
   isInHuddle,
   onJoinHuddle,
+  onJoinVideoHuddle,
   onLeaveHuddle,
   isMuted,
   onToggleMute,
   isDeafened,
   onToggleDeafen,
+  isCameraOn = false,
+  onToggleCamera,
+  localVideoStream = null,
+  remoteStreams = [],
+  videoQualityTier = '720p',
   speakingUserIds,
   volumeLevels,
   connectionDetails,
@@ -64,6 +108,26 @@ export default function ChatHuddleStage({
 }: ChatHuddleStageProps) {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
+
+  const getVideoStreamForUser = (userId: number): MediaStream | null => {
+    if (userId === currentUserId) {
+      return isCameraOn ? localVideoStream : null;
+    }
+    const remote = remoteStreams.find(r => r.userId === userId);
+    if (!remote) return null;
+    const liveVideoTrack = remote.stream
+      .getVideoTracks()
+      .find(t => t.readyState === 'live' && !t.muted);
+    return liveVideoTrack ? remote.stream : null;
+  };
+
+  const hasAnyVideo =
+    (isCameraOn && Boolean(localVideoStream)) ||
+    remoteStreams.some(r =>
+      r.stream
+        .getVideoTracks()
+        .some(t => t.readyState === 'live' && !t.muted)
+    );
 
   // If no one is in a huddle, don't show the stage
   if (!participants || participants.length === 0) {
@@ -106,12 +170,25 @@ export default function ChatHuddleStage({
               ))}
             </div>
 
+            {onJoinVideoHuddle && (
+              <button
+                type="button"
+                onClick={onJoinVideoHuddle}
+                className="h-8 sm:h-7 px-2.5 rounded-full key text-primary font-mono text-xs font-bold flex items-center gap-1 active:translate-y-px"
+                aria-label="Join with video"
+              >
+                <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Video</span>
+              </button>
+            )}
+
             <button
+              type="button"
               onClick={onJoinHuddle}
-              className="h-7 px-3 rounded-full bg-live text-live-foreground font-mono text-xs font-bold flex items-center gap-1.5 shadow-key active:translate-y-px"
+              className="h-8 sm:h-7 px-3 rounded-full bg-live text-live-foreground font-mono text-xs font-bold flex items-center gap-1.5 shadow-key active:translate-y-px"
             >
-              <Phone className="w-3 h-3 fill-current" />
-              <span>TUNE IN</span>
+              <Phone className="w-3 h-3 fill-current" aria-hidden="true" />
+              <span>Join</span>
             </button>
           </div>
         </div>
@@ -129,10 +206,11 @@ export default function ChatHuddleStage({
             <div className="flex items-center gap-2 min-w-0">
               <Led tone="live" blink />
               <div className="min-w-0 font-mono text-xs font-bold text-foreground flex items-center gap-2">
-                <span className="text-live">ON AIR</span>
+                <span className="text-live shrink-0">LIVE</span>
                 <span className="text-muted-foreground font-normal">/</span>
-                <span className="text-muted-foreground font-medium text-[11px]">
-                  MODE: {isUsingSfu ? 'SFU RELAY' : 'P2P MESH'} · {participants.length} OPERATORS
+                <span className="text-muted-foreground font-medium text-[11px] truncate">
+                  {isUsingSfu ? 'SFU' : 'P2P'} · {participants.length} in call
+                  {hasAnyVideo ? ` · ${videoQualityTier}` : ''}
                 </span>
               </div>
             </div>
@@ -187,6 +265,49 @@ export default function ChatHuddleStage({
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
+
+              {/* Camera toggle button */}
+              {onToggleCamera && (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={onToggleCamera}
+                        aria-label={
+                          isCameraOn ? 'Turn camera off' : 'Turn camera on'
+                        }
+                        aria-pressed={isCameraOn}
+                        className={cn(
+                          'h-8 sm:h-7 px-2.5 rounded-md font-mono text-[11px] font-bold flex items-center gap-1 transition-all',
+                          isCameraOn
+                            ? 'bg-live text-live-foreground shadow-key'
+                            : 'key text-foreground'
+                        )}
+                      >
+                        {isCameraOn ? (
+                          <>
+                            <Video className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
+                            <span className="hidden sm:inline">CAM</span>
+                          </>
+                        ) : (
+                          <>
+                            <VideoOff className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
+                            <span className="hidden sm:inline">CAM</span>
+                          </>
+                        )}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      <span className="font-mono text-xs">
+                        {isCameraOn
+                          ? `Turn camera off (${videoQualityTier})`
+                          : `Turn camera on (${videoQualityTier} auto)`}
+                      </span>
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              )}
 
               {/* Deafen button */}
               <TooltipProvider>
@@ -246,12 +367,79 @@ export default function ChatHuddleStage({
                 transition={{ duration: 0.15 }}
                 className="overflow-hidden pt-2"
               >
-                <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                <div
+                  className={cn(
+                    'grid gap-2',
+                    hasAnyVideo
+                      ? participants.length <= 2
+                        ? 'grid-cols-1 sm:grid-cols-2'
+                        : 'grid-cols-2 sm:grid-cols-3'
+                      : 'grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-6'
+                  )}
+                >
                   {participants.map(p => {
                     const isSelf = p.id === currentUserId;
                     const isSpeaking = speakingUserIds.includes(p.id);
                     const userMuted = isSelf && isMuted;
                     const volume = volumeLevels[p.id] || 0;
+                    const videoStream = getVideoStreamForUser(p.id);
+
+                    if (hasAnyVideo) {
+                      return (
+                        <div
+                          key={p.id}
+                          className={cn(
+                            'relative aspect-video rounded-xl overflow-hidden border transition-all bg-lcd',
+                            isSpeaking
+                              ? 'border-live ring-2 ring-live/50'
+                              : 'border-border'
+                          )}
+                        >
+                          {videoStream ? (
+                            <HuddleVideoElement
+                              stream={videoStream}
+                              mirrored={isSelf}
+                            />
+                          ) : (
+                            <div className="w-full h-full flex flex-col items-center justify-center bg-card/90 gap-1.5">
+                              <Avatar
+                                className={cn(
+                                  'w-12 h-12 border ring-1',
+                                  isSpeaking
+                                    ? 'ring-live border-live animate-pulse'
+                                    : 'ring-border border-border'
+                                )}
+                              >
+                                <AvatarImage src={getAvatarUrl(p.avatar)} />
+                                <AvatarFallback className="font-mono text-sm font-bold bg-well">
+                                  {p.name.charAt(0).toUpperCase()}
+                                </AvatarFallback>
+                              </Avatar>
+                            </div>
+                          )}
+
+                          {/* Bottom overlay bar */}
+                          <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/75 via-black/40 to-transparent flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-bold text-white truncate">
+                              {p.name} {isSelf && '(You)'}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {userMuted ? (
+                                <span className="bg-destructive text-destructive-foreground p-1 rounded-full">
+                                  <MicOff className="w-2.5 h-2.5" aria-hidden="true" />
+                                </span>
+                              ) : (
+                                <LevelMeter
+                                  active={isSpeaking}
+                                  level={isSpeaking ? Math.min(1, volume * 2) : 0}
+                                  bars={4}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
 
                     return (
                       <div
