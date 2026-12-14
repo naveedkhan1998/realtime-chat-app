@@ -197,7 +197,12 @@ export interface HuddleSfuSubscribeOfferEvent {
   room_id: number;
   session_id: string;
   sdp_offer: RTCSessionDescriptionInit;
-  tracks: Array<{ mid: string; trackName: string; sessionId: string }>;
+  tracks: Array<{
+    mid: string;
+    trackName: string;
+    sessionId: string;
+    userId?: number;
+  }>;
   requires_renegotiation: boolean;
 }
 

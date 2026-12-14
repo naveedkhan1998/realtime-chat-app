@@ -361,6 +361,7 @@ class CloudflareSFUService:
             all_tracks = self.redis.hgetall(tracks_key)
 
             remote_tracks = []
+            session_to_user: Dict[str, int] = {}
             for track_key, track_data in all_tracks.items():
                 track_info = json.loads(track_data.decode())
                 # Only subscribe to other users' tracks
@@ -369,6 +370,9 @@ class CloudflareSFUService:
                     track_name = track_info.get("track_name")
 
                     if publisher_session_id and track_name:
+                        session_to_user[publisher_session_id] = int(
+                            track_info["user_id"]
+                        )
                         remote_tracks.append(
                             {
                                 "location": "remote",
@@ -408,6 +412,12 @@ class CloudflareSFUService:
                 return None
 
             data = response.json()
+
+            # Attach publisher userId to each track so clients can render video on the right tile
+            for track in data.get("tracks", []):
+                pub_sid = track.get("sessionId")
+                if pub_sid and pub_sid in session_to_user:
+                    track["userId"] = session_to_user[pub_sid]
 
             # The response should contain an SDP OFFER from the SFU
             if data.get("sessionDescription"):

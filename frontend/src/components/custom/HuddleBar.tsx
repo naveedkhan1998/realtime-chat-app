@@ -4,6 +4,8 @@ import { motion } from 'framer-motion';
 import {
   Mic,
   MicOff,
+  Video,
+  VideoOff,
   Headphones,
   PhoneOff,
   Activity,
@@ -41,6 +43,8 @@ export default function HuddleBar() {
     toggleMute,
     isDeafened,
     toggleDeafen,
+    isCameraOn,
+    toggleCamera,
     speakingUserIds,
     connectionDetails,
     isUsingSfu,
@@ -226,6 +230,37 @@ export default function HuddleBar() {
                 <TooltipContent>
                   <span className="font-mono text-xs">
                     {isMuted ? 'UNMUTE (CTRL+SHIFT+M)' : 'MUTE (CTRL+SHIFT+M)'}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+
+            {/* Camera key */}
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => void toggleCamera()}
+                    className={cn(
+                      'size-7 rounded-md flex items-center justify-center transition-all',
+                      isCameraOn
+                        ? 'bg-live text-live-foreground shadow-key'
+                        : 'key text-muted-foreground hover:text-foreground'
+                    )}
+                    aria-label={isCameraOn ? 'Turn camera off' : 'Turn camera on'}
+                    aria-pressed={isCameraOn}
+                  >
+                    {isCameraOn ? (
+                      <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <VideoOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <span className="font-mono text-xs">
+                    {isCameraOn ? 'Turn camera off' : 'Turn camera on'}
                   </span>
                 </TooltipContent>
               </Tooltip>

@@ -53,12 +53,85 @@ interface SfuStats {
   timestamp?: number;
 }
 
+export type VideoQualityTier = '720p' | '360p' | '270p';
+
+interface VideoProfile {
+  tier: VideoQualityTier;
+  width: number;
+  height: number;
+  frameRate: number;
+  maxBitrate: number;
+}
+
+/**
+ * Adaptive free-tier video quality profile:
+ * - 1-on-1 (P2P over STUN, $0): 720p @ 24fps, capped at 1 Mbps
+ * - 3–4 people (Cloudflare SFU): 360p @ 20fps, capped at 450 kbps
+ * - 5+ people (Cloudflare SFU): 270p @ 15fps, capped at 250 kbps
+ */
+function getVideoProfile(participantCount: number): VideoProfile {
+  if (participantCount <= 2) {
+    return {
+      tier: '720p',
+      width: 1280,
+      height: 720,
+      frameRate: 24,
+      maxBitrate: 1_000_000,
+    };
+  }
+  if (participantCount <= 4) {
+    return {
+      tier: '360p',
+      width: 640,
+      height: 360,
+      frameRate: 20,
+      maxBitrate: 450_000,
+    };
+  }
+  return {
+    tier: '270p',
+    width: 480,
+    height: 270,
+    frameRate: 15,
+    maxBitrate: 250_000,
+  };
+}
+
+async function applyVideoBitrateCap(
+  pc: RTCPeerConnection,
+  profile: VideoProfile
+): Promise<void> {
+  const videoSender = pc
+    .getSenders()
+    .find(sender => sender.track?.kind === 'video');
+  if (!videoSender) return;
+  try {
+    const params = videoSender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    params.encodings[0].maxBitrate = profile.maxBitrate;
+    params.encodings[0].maxFramerate = profile.frameRate;
+    params.degradationPreference = 'maintain-framerate';
+    await videoSender.setParameters(params);
+  } catch {
+    // Some browsers ignore setParameters before negotiation settles
+  }
+}
+
 interface HuddleContextType {
   isHuddleActive: boolean;
   huddleChatId: number | null;
-  startHuddle: (chatId: number) => Promise<void>;
+  startHuddle: (
+    chatId: number,
+    options?: { withVideo?: boolean }
+  ) => Promise<void>;
   stopHuddle: () => void;
   remoteStreams: Array<{ userId: number; stream: MediaStream }>;
+  localVideoStream: MediaStream | null;
+  isCameraOn: boolean;
+  toggleCamera: () => Promise<void>;
+  videoQualityTier: VideoQualityTier;
   connectionDetails: Record<number, any>;
   isUsingSfu: boolean;
   sfuStats: SfuStats | null;
@@ -123,19 +196,28 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
   >({});
   const huddleJoinTimeRef = useRef<number>(0);
 
-  // Audio controls & active speaker detection
+  // Audio & video controls & active speaker detection
   const [isMuted, setIsMuted] = useState(false);
   const [isDeafened, setIsDeafened] = useState(false);
+  const [isCameraOn, setIsCameraOn] = useState(false);
+  const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(
+    null
+  );
   const [speakingUserIds, setSpeakingUserIds] = useState<number[]>([]);
   const [volumeLevels, setVolumeLevels] = useState<Record<number, number>>({});
   const audioContextRef = useRef<AudioContext | null>(null);
   const analysersRef = useRef<Map<number, AnalyserNode>>(new Map());
+
+  const videoProfile = getVideoProfile(Math.max(huddleParticipants.length, 2));
+  const videoProfileRef = useRef<VideoProfile>(videoProfile);
+  videoProfileRef.current = videoProfile;
 
   // SFU state
   const [isUsingSfu, setIsUsingSfu] = useState(false);
   const sfuSessionIdRef = useRef<string | null>(null);
   const sfuPublishPcRef = useRef<RTCPeerConnection | null>(null);
   const sfuSubscribePcRef = useRef<RTCPeerConnection | null>(null);
+  const sfuMidToUserRef = useRef<Map<string, number>>(new Map());
   const [sfuStats, setSfuStats] = useState<SfuStats | null>(null);
   const sfuPrevStatsRef = useRef<{
     publish?: { bytesSent: number; timestamp: number };
@@ -651,13 +733,22 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
       };
 
       pc.ontrack = event => {
-        remoteStreamsRef.current.set(peerId, event.streams[0]);
+        const existing = remoteStreamsRef.current.get(peerId);
+        const tracks = existing
+          ? [...existing.getTracks().filter(t => t.id !== event.track.id)]
+          : [];
+        tracks.push(event.track);
+        remoteStreamsRef.current.set(peerId, new MediaStream(tracks));
+        event.track.onended = () => refreshRemoteStreams();
+        event.track.onmute = () => refreshRemoteStreams();
+        event.track.onunmute = () => refreshRemoteStreams();
         refreshRemoteStreams();
       };
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') {
           checkConnectionStats(pc, peerId);
+          void applyVideoBitrateCap(pc, videoProfileRef.current);
         }
         if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
           pc.close();
@@ -676,6 +767,7 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
         localStreamRef.current
           .getTracks()
           .forEach(track => pc.addTrack(track, localStreamRef.current!));
+        void applyVideoBitrateCap(pc, videoProfileRef.current);
       }
 
       if (initiator) {
@@ -695,17 +787,36 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
   );
 
   const startHuddle = useCallback(
-    async (chatId: number) => {
+    async (chatId: number, options?: { withVideo?: boolean }) => {
       if (isHuddleActive) return;
       if (!user || !accessToken) return;
+
+      const withVideo = Boolean(options?.withVideo);
+      const profile = videoProfileRef.current;
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: true,
+          video: withVideo
+            ? {
+                width: { ideal: profile.width },
+                height: { ideal: profile.height },
+                frameRate: { ideal: profile.frameRate, max: profile.frameRate },
+                facingMode: 'user',
+              }
+            : false,
         });
         localStreamRef.current = stream;
         if (localAudioRef.current) {
           localAudioRef.current.srcObject = stream;
+        }
+        const videoTracks = stream.getVideoTracks();
+        if (videoTracks.length > 0) {
+          setIsCameraOn(true);
+          setLocalVideoStream(new MediaStream([videoTracks[0]]));
+        } else {
+          setIsCameraOn(false);
+          setLocalVideoStream(null);
         }
 
         // Initialize Web Audio API for active speaker detection
@@ -762,6 +873,144 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const toggleCamera = useCallback(async () => {
+    if (!isHuddleActive || !localStreamRef.current) return;
+
+    const currentVideoTracks = localStreamRef.current.getVideoTracks();
+
+    // Turning camera OFF: stop hardware capture & send null track to save bandwidth
+    if (isCameraOn && currentVideoTracks.length > 0) {
+      currentVideoTracks.forEach(track => {
+        track.stop();
+        localStreamRef.current?.removeTrack(track);
+      });
+
+      if (isUsingSfu && sfuPublishPcRef.current) {
+        const videoSender = sfuPublishPcRef.current
+          .getSenders()
+          .find(s => s.track?.kind === 'video');
+        if (videoSender) {
+          await videoSender.replaceTrack(null).catch(() => {});
+        }
+      } else {
+        for (const pc of peersRef.current.values()) {
+          const videoSender = pc
+            .getSenders()
+            .find(s => s.track?.kind === 'video');
+          if (videoSender) {
+            await videoSender.replaceTrack(null).catch(() => {});
+          }
+        }
+      }
+
+      setIsCameraOn(false);
+      setLocalVideoStream(null);
+      return;
+    }
+
+    // Turning camera ON with adaptive free-tier constraints
+    const profile = videoProfileRef.current;
+    try {
+      const videoStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: profile.width },
+          height: { ideal: profile.height },
+          frameRate: { ideal: profile.frameRate, max: profile.frameRate },
+          facingMode: 'user',
+        },
+      });
+      const videoTrack = videoStream.getVideoTracks()[0];
+      if (!videoTrack) return;
+
+      localStreamRef.current.addTrack(videoTrack);
+      setIsCameraOn(true);
+      setLocalVideoStream(new MediaStream([videoTrack]));
+
+      const ws = getUnifiedWebSocket();
+
+      if (isUsingSfu && sfuPublishPcRef.current) {
+        const pc = sfuPublishPcRef.current;
+        const existingSender = pc
+          .getSenders()
+          .find(
+            s =>
+              s.track?.kind === 'video' ||
+              pc
+                .getTransceivers()
+                .some(
+                  t =>
+                    t.sender === s &&
+                    t.receiver.track?.kind === 'video'
+                )
+          );
+        if (existingSender) {
+          await existingSender.replaceTrack(videoTrack);
+          await applyVideoBitrateCap(pc, profile);
+        } else {
+          pc.addTrack(videoTrack, localStreamRef.current);
+          await applyVideoBitrateCap(pc, profile);
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          ws.sendSfuPublish('video', offer.sdp || '');
+        }
+      } else {
+        for (const [peerId, pc] of peersRef.current.entries()) {
+          const existingSender = pc
+            .getSenders()
+            .find(
+              s =>
+                s.track?.kind === 'video' ||
+                pc
+                  .getTransceivers()
+                  .some(
+                    t =>
+                      t.sender === s &&
+                      t.receiver.track?.kind === 'video'
+                  )
+            );
+          if (existingSender) {
+            await existingSender.replaceTrack(videoTrack);
+            await applyVideoBitrateCap(pc, profile);
+          } else {
+            pc.addTrack(videoTrack, localStreamRef.current);
+            await applyVideoBitrateCap(pc, profile);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            ws.sendHuddleSignal(peerId, { type: 'offer', sdp: offer });
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Failed to enable camera:', err);
+      alert(
+        'Could not access camera. Please check your browser camera permissions.'
+      );
+    }
+  }, [isCameraOn, isHuddleActive, isUsingSfu]);
+
+  // Dynamically adapt camera constraints & bitrate cap when group size changes
+  useEffect(() => {
+    if (!isHuddleActive || !isCameraOn || !localStreamRef.current) return;
+    const videoTrack = localStreamRef.current.getVideoTracks()[0];
+    if (!videoTrack) return;
+
+    void videoTrack
+      .applyConstraints({
+        width: { ideal: videoProfile.width },
+        height: { ideal: videoProfile.height },
+        frameRate: { ideal: videoProfile.frameRate, max: videoProfile.frameRate },
+      })
+      .catch(() => {});
+
+    if (isUsingSfu && sfuPublishPcRef.current) {
+      void applyVideoBitrateCap(sfuPublishPcRef.current, videoProfile);
+    } else {
+      peersRef.current.forEach(pc => {
+        void applyVideoBitrateCap(pc, videoProfile);
+      });
+    }
+  }, [isHuddleActive, isCameraOn, isUsingSfu, videoProfile]);
+
   const toggleDeafen = useCallback(() => {
     setIsDeafened(prev => {
       const next = !prev;
@@ -791,6 +1040,7 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
       sfuSubscribePcRef.current = null;
     }
     sfuSessionIdRef.current = null;
+    sfuMidToUserRef.current.clear();
     setIsUsingSfu(false);
     setSfuStats(null);
     sfuPrevStatsRef.current = {};
@@ -807,6 +1057,8 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
     analysersRef.current.clear();
     setIsMuted(false);
     setIsDeafened(false);
+    setIsCameraOn(false);
+    setLocalVideoStream(null);
     setSpeakingUserIds([]);
     setVolumeLevels({});
 
@@ -911,18 +1163,18 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
       console.log('🔗 SFU Publish connection state:', pc.connectionState);
     };
 
-    // Add local audio track
-    localStreamRef.current.getAudioTracks().forEach(track => {
-      console.log('🎤 Adding local audio track to SFU:', track.label);
+    // Add all local tracks (audio + video if camera is on)
+    localStreamRef.current.getTracks().forEach(track => {
       pc.addTrack(track, localStreamRef.current!);
     });
+    await applyVideoBitrateCap(pc, videoProfileRef.current);
 
     // Create offer and send to server (server manages session)
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
-    // Note: No session_id needed - server creates/manages it
-    ws.sendSfuPublish('audio', offer.sdp || '');
+    const hasVideo = localStreamRef.current.getVideoTracks().length > 0;
+    ws.sendSfuPublish(hasVideo ? 'av' : 'audio', offer.sdp || '');
   }, [iceServers]);
 
   const subscribeToSfu = useCallback(async () => {
@@ -961,23 +1213,26 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
       console.log('🔗 SFU Subscribe connection state:', pc.connectionState);
     };
 
-    // Handle incoming tracks from SFU
+    // Handle incoming tracks from SFU (map mid -> publisher userId for video tiles)
     pc.ontrack = event => {
-      console.log(
-        '📥 Received track from SFU:',
-        event.track.kind,
-        event.track.label
-      );
+      const mid = event.transceiver?.mid;
+      const mappedUserId = mid ? sfuMidToUserRef.current.get(mid) : undefined;
       const stream = event.streams[0];
-      if (stream) {
-        console.log('📥 Got stream from SFU:', stream.id);
-        // Store by stream ID for SFU mode - use a simple hash of the stream ID
-        const streamKey = stream.id
-          .split('')
-          .reduce((acc, char) => acc + char.charCodeAt(0), 0);
-        remoteStreamsRef.current.set(streamKey, stream);
-        refreshRemoteStreams();
-      }
+      const fallbackKey = stream
+        ? stream.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
+        : Math.floor(Math.random() * 1_000_000);
+      const ownerId = mappedUserId ?? fallbackKey;
+
+      const existing = remoteStreamsRef.current.get(ownerId);
+      const tracks = existing
+        ? [...existing.getTracks().filter(t => t.id !== event.track.id)]
+        : [];
+      tracks.push(event.track);
+      remoteStreamsRef.current.set(ownerId, new MediaStream(tracks));
+      event.track.onended = () => refreshRemoteStreams();
+      event.track.onmute = () => refreshRemoteStreams();
+      event.track.onunmute = () => refreshRemoteStreams();
+      refreshRemoteStreams();
     };
 
     // Request subscription - NO SDP offer needed
@@ -995,10 +1250,14 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        console.log(
-          '📬 Received SFU subscribe offer, tracks:',
-          event.tracks?.length
-        );
+        // Record mid -> publisher userId before setRemoteDescription fires ontrack
+        if (Array.isArray(event.tracks)) {
+          event.tracks.forEach(t => {
+            if (t.mid && typeof t.userId === 'number') {
+              sfuMidToUserRef.current.set(t.mid, t.userId);
+            }
+          });
+        }
 
         // Set the remote description with the SFU's offer
         await sfuSubscribePcRef.current.setRemoteDescription(event.sdp_offer);
@@ -1194,6 +1453,10 @@ export function HuddleProvider({ children }: { children: ReactNode }) {
         startHuddle,
         stopHuddle,
         remoteStreams,
+        localVideoStream,
+        isCameraOn,
+        toggleCamera,
+        videoQualityTier: videoProfile.tier,
         connectionDetails,
         isUsingSfu,
         sfuStats,
