@@ -1,83 +1,220 @@
-<!-- WebSocket Handler for HTMX -->
+<!-- WebSocket Handler for HTMX (Centrifugo v6) -->
+<script src="https://unpkg.com/centrifuge@5.2.2/dist/centrifuge.js"></script>
 <script>
 class ChatWebSocket {
     constructor() {
-        this.socket = null;
-        this.reconnectAttempts = 0;
-        this.maxReconnectAttempts = 5;
-        this.reconnectDelay = 1000;
+        this.client = null;
+        this.globalSub = null;
+        this.userSub = null;
+        this.roomSubs = new Map();
         this.subscribedRooms = new Set();
         this.onlineUsers = new Set();
         this.isAuthenticated = false;
         this.isConnecting = false;
-        
+        this.currentUser = null;
+        this.userChannel = '';
+        this.globalChannel = 'global:presence';
+
         // WebRTC/Huddle state
         this.activeHuddleRoom = null;
         this.localStream = null;
         this.peerConnections = new Map();
         this.remoteStreams = new Map();
-        
+
         // Callbacks for UI updates
         this.onHuddleParticipants = null;
         this.onRemoteStream = null;
     }
-    
-    connect() {
-        if (this.isConnecting) {
-            console.log('🔌 Already connecting, skipping...');
+
+    async fetchRealtimeToken() {
+        const resp = await fetch('/api/chat/realtime-token/', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+        });
+        if (resp.status === 401 || resp.status === 403) {
+            window.location.href = '/app/login/';
+            return null;
+        }
+        if (!resp.ok) {
+            throw new Error(`Realtime token request failed: HTTP ${resp.status}`);
+        }
+        return await resp.json();
+    }
+
+    resolveWsUrl(wsUrl) {
+        if (/^wss?:\/\//i.test(wsUrl)) {
+            return wsUrl;
+        }
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const normalized = wsUrl.startsWith('/') ? wsUrl : `/${wsUrl}`;
+        return `${protocol}//${window.location.host}${normalized}`;
+    }
+
+    async connect() {
+        if (this.isConnecting || this.isConnected()) {
+            return;
+        }
+        if (typeof window.Centrifuge === 'undefined') {
+            console.error('Centrifuge client library failed to load');
             return;
         }
         this.isConnecting = true;
-        
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const host = window.location.host;
-        this.socket = new WebSocket(`${protocol}//${host}/ws/stream/`);
-        
-        this.socket.onopen = () => {
-            console.log('WebSocket connected');
+
+        try {
+            const payload = await this.fetchRealtimeToken();
+            if (!payload || !payload.enabled || !payload.token) {
+                this.isConnecting = false;
+                return;
+            }
+
+            this.currentUser = payload.user;
+            this.userChannel = payload.user_channel;
+            this.globalChannel = payload.global_channel || 'global:presence';
+
+            const wsUrl = this.resolveWsUrl(payload.ws_url);
+            const client = new window.Centrifuge(wsUrl, {
+                token: payload.token,
+                getToken: async () => {
+                    const refreshed = await this.fetchRealtimeToken();
+                    if (!refreshed || !refreshed.token) {
+                        throw new Error('Unable to refresh Centrifugo token');
+                    }
+                    return refreshed.token;
+                },
+                minReconnectDelay: 500,
+                maxReconnectDelay: 10000
+            });
+
+            client.on('connected', () => {
+                console.log('Centrifugo connected');
+                this.isConnecting = false;
+                this.isAuthenticated = true;
+                this.attachCoreSubscriptions();
+                this.subscribedRooms.forEach(roomId => this.attachRoomSubscription(roomId));
+                window.dispatchEvent(new CustomEvent('websocket-authenticated'));
+            });
+
+            client.on('disconnected', (ctx) => {
+                console.log('Centrifugo disconnected', ctx.code, ctx.reason);
+                this.isAuthenticated = false;
+                this.isConnecting = false;
+            });
+
+            client.on('error', (ctx) => {
+                console.error('Centrifugo error:', ctx);
+            });
+
+            this.client = client;
+            client.connect();
+        } catch (error) {
+            console.error('Failed to initialize Centrifugo:', error);
             this.isConnecting = false;
-            this.reconnectAttempts = 0;
-            // Authenticate with session (cookie-based)
-            this.send({ type: 'auth', token: 'session' });
-        };
-        
-        this.socket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            this.handleMessage(data);
-        };
-        
-        this.socket.onclose = (event) => {
-            console.log('WebSocket disconnected', event.code, event.reason);
-            this.isAuthenticated = false;
-            this.isConnecting = false;
-            this.attemptReconnect();
-        };
-        
-        this.socket.onerror = (error) => {
-            console.error('WebSocket error:', error);
-        };
-    }
-    
-    attemptReconnect() {
-        if (this.reconnectAttempts < this.maxReconnectAttempts) {
-            this.reconnectAttempts++;
-            const delay = this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1);
-            console.log(`Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);
-            setTimeout(() => this.connect(), delay);
-        } else {
-            console.error('Max reconnect attempts reached');
-            window.dispatchEvent(new CustomEvent('show-toast', {
-                detail: { message: 'Connection lost. Please refresh the page.', type: 'error' }
-            }));
         }
     }
-    
+
+    attachCoreSubscriptions() {
+        if (!this.client) return;
+
+        if (!this.globalSub && this.globalChannel) {
+            const sub = this.client.getSubscription(this.globalChannel)
+                || this.client.newSubscription(this.globalChannel);
+
+            sub.on('subscribed', async () => {
+                try {
+                    const res = await sub.presence();
+                    const onlineIds = Object.values(res.clients || {})
+                        .map(c => Number(c.user))
+                        .filter(id => !Number.isNaN(id) && id > 0);
+                    this.onlineUsers = new Set(onlineIds);
+                    this.onlineUsers.forEach(userId => this.updateOnlineStatus(userId, true));
+                } catch (e) {
+                    console.warn('Failed to fetch global presence:', e);
+                }
+            });
+
+            sub.on('join', (ctx) => {
+                const uid = Number(ctx.info.user);
+                if (!Number.isNaN(uid) && uid !== window.currentUserId) {
+                    this.handleMessage({ type: 'global.user_online', user_id: uid });
+                }
+            });
+
+            sub.on('leave', (ctx) => {
+                const uid = Number(ctx.info.user);
+                if (!Number.isNaN(uid) && uid !== window.currentUserId) {
+                    this.handleMessage({ type: 'global.user_offline', user_id: uid });
+                }
+            });
+
+            this.globalSub = sub;
+            sub.subscribe();
+        }
+
+        if (!this.userSub && this.userChannel) {
+            const sub = this.client.getSubscription(this.userChannel)
+                || this.client.newSubscription(this.userChannel);
+
+            sub.on('publication', (ctx) => {
+                if (ctx.data && typeof ctx.data === 'object') {
+                    this.handleMessage(ctx.data);
+                }
+            });
+
+            this.userSub = sub;
+            sub.subscribe();
+        }
+    }
+
+    attachRoomSubscription(roomId) {
+        if (!this.client || this.roomSubs.has(roomId)) return;
+
+        const channel = `chat:room_${roomId}`;
+        const sub = this.client.getSubscription(channel)
+            || this.client.newSubscription(channel);
+
+        sub.on('subscribed', (ctx) => {
+            this.handleMessage({ type: 'chat.subscribed', room_id: roomId });
+            if (ctx.data && typeof ctx.data === 'object') {
+                if (typeof ctx.data.collab_state === 'string') {
+                    this.handleMessage({
+                        type: 'chat.collab_state',
+                        room_id: roomId,
+                        content: ctx.data.collab_state
+                    });
+                }
+                if (Array.isArray(ctx.data.huddle_participants) && ctx.data.huddle_participants.length > 0) {
+                    this.handleMessage({
+                        type: 'chat.huddle_participants',
+                        room_id: roomId,
+                        participants: ctx.data.huddle_participants
+                    });
+                }
+            }
+        });
+
+        sub.on('publication', (ctx) => {
+            if (ctx.data && typeof ctx.data === 'object') {
+                this.handleMessage(ctx.data);
+            }
+        });
+
+        this.roomSubs.set(roomId, sub);
+        sub.subscribe();
+    }
+
     send(data) {
-        if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-            this.socket.send(JSON.stringify(data));
-        } else {
-            console.warn('WebSocket not ready, cannot send:', data.type);
+        if (!this.client || !this.isAuthenticated || !data || !data.type) {
+            console.warn('Centrifugo not ready, cannot send:', data && data.type);
+            return;
         }
+        this.client.rpc(data.type, data).then((res) => {
+            if (res && res.data && typeof res.data === 'object' && res.data.type) {
+                this.handleMessage(res.data);
+            }
+        }).catch((err) => {
+            console.warn('Centrifugo RPC failed:', data.type, err);
+        });
     }
     
     handleMessage(data) {
@@ -183,26 +320,26 @@ class ChatWebSocket {
         }
     }
     
-    startHeartbeat() {
-        setInterval(() => {
-            if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-                this.send({ type: 'ping' });
-                this.send({ type: 'presence.refresh' });
-            }
-        }, 30000); // Every 30 seconds
-    }
-    
     subscribeToRoom(roomId) {
         this.subscribedRooms.add(roomId);
         if (this.isAuthenticated) {
-            this.send({ type: 'chat.subscribe', room_id: roomId });
+            this.attachRoomSubscription(roomId);
         }
     }
-    
+
     unsubscribeFromRoom(roomId) {
         this.subscribedRooms.delete(roomId);
-        if (this.isAuthenticated) {
-            this.send({ type: 'chat.unsubscribe', room_id: roomId });
+        const sub = this.roomSubs.get(roomId);
+        if (sub) {
+            this.roomSubs.delete(roomId);
+            try {
+                sub.unsubscribe();
+                if (this.client) {
+                    this.client.removeSubscription(sub);
+                }
+            } catch (e) {
+                // ignore teardown errors
+            }
         }
     }
     
@@ -753,15 +890,17 @@ class ChatWebSocket {
     
     // Check if connection is alive
     isConnected() {
-        return this.socket && this.socket.readyState === WebSocket.OPEN;
+        return Boolean(this.client && this.isAuthenticated);
     }
-    
+
     // Ensure connection is alive, reconnect if needed
     ensureConnected() {
         if (!this.isConnected() && !this.isConnecting) {
-            console.log('🔌 WebSocket not connected, reconnecting...');
-            this.reconnectAttempts = 0; // Reset attempts for manual reconnect
-            this.connect();
+            if (this.client) {
+                this.client.connect();
+            } else {
+                this.connect();
+            }
         }
     }
 }

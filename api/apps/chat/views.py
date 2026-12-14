@@ -7,12 +7,12 @@ from django.contrib.auth import get_user_model
 from django.db import models
 from django.db.models import Count
 from django.utils import timezone
-from asgiref.sync import async_to_sync
-from channels.layers import get_channel_layer
-from django_redis import get_redis_connection
 import os
 import requests
 from django.conf import settings
+
+from .centrifugo_views import notify_room_participants
+from .realtime import publish_to_room, publish_to_user
 
 from .models import (
     ChatRoom,
@@ -280,13 +280,12 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
         output = self.get_serializer(chat_room)
 
         # Broadcast chat_room_created event to all participants
-        channel_layer = get_channel_layer()
-        if channel_layer:
-            for participant in users:
-                async_to_sync(channel_layer.group_send)(
-                    f"user_{participant.id}",
-                    {"type": "chat_room_created", "room": output.data},
-                )
+        for participant in users:
+            publish_to_user(
+                participant.id,
+                "global.chat_room_created",
+                {"room": output.data},
+            )
 
         headers = self.get_success_headers(output.data)
         return Response(output.data, status=status.HTTP_201_CREATED, headers=headers)
@@ -324,13 +323,8 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
         )
 
         # Broadcast participant added event
-        channel_layer = get_channel_layer()
-        if channel_layer:
-            room_data = self.get_serializer(chat_room).data
-            async_to_sync(channel_layer.group_send)(
-                f"chat_{chat_room.id}",
-                {"type": "broadcast_room_updated", "room": room_data},
-            )
+        room_data = self.get_serializer(chat_room).data
+        publish_to_room(chat_room.id, "chat.room_updated", {"room": room_data})
 
         return Response({"status": "participant added"})
 
@@ -369,18 +363,14 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
         participant.delete()
 
         # Broadcast participant removed event
-        channel_layer = get_channel_layer()
-        if channel_layer:
-            room_data = self.get_serializer(chat_room).data
-            async_to_sync(channel_layer.group_send)(
-                f"chat_{chat_room.id}",
-                {"type": "broadcast_room_updated", "room": room_data},
-            )
-            # Notify the removed user
-            async_to_sync(channel_layer.group_send)(
-                f"user_{user_id}",
-                {"type": "removed_from_room", "room_id": chat_room.id},
-            )
+        room_data = self.get_serializer(chat_room).data
+        publish_to_room(chat_room.id, "chat.room_updated", {"room": room_data})
+        # Notify the removed user
+        publish_to_user(
+            user_id,
+            "global.removed_from_room",
+            {"room_id": chat_room.id},
+        )
 
         return Response({"status": "participant removed"})
 
@@ -418,13 +408,8 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
         participant.save()
 
         # Broadcast role change
-        channel_layer = get_channel_layer()
-        if channel_layer:
-            room_data = self.get_serializer(chat_room).data
-            async_to_sync(channel_layer.group_send)(
-                f"chat_{chat_room.id}",
-                {"type": "broadcast_room_updated", "room": room_data},
-            )
+        room_data = self.get_serializer(chat_room).data
+        publish_to_room(chat_room.id, "chat.room_updated", {"room": room_data})
 
         return Response({"status": "user promoted to admin"})
 
@@ -471,13 +456,8 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
         participant.save()
 
         # Broadcast role change
-        channel_layer = get_channel_layer()
-        if channel_layer:
-            room_data = self.get_serializer(chat_room).data
-            async_to_sync(channel_layer.group_send)(
-                f"chat_{chat_room.id}",
-                {"type": "broadcast_room_updated", "room": room_data},
-            )
+        room_data = self.get_serializer(chat_room).data
+        publish_to_room(chat_room.id, "chat.room_updated", {"room": room_data})
 
         return Response({"status": "user demoted to member"})
 
@@ -504,13 +484,8 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
         chat_room.save()
 
         # Broadcast room update
-        channel_layer = get_channel_layer()
-        if channel_layer:
-            room_data = self.get_serializer(chat_room).data
-            async_to_sync(channel_layer.group_send)(
-                f"chat_{chat_room.id}",
-                {"type": "broadcast_room_updated", "room": room_data},
-            )
+        room_data = self.get_serializer(chat_room).data
+        publish_to_room(chat_room.id, "chat.room_updated", {"room": room_data})
 
         return Response({"status": "group renamed", "name": chat_room.name})
 
@@ -566,29 +541,22 @@ class ChatRoomViewSet(viewsets.ModelViewSet):
                         oldest_member.save()
 
                         # Notify the new admin
-                        channel_layer = get_channel_layer()
-                        if channel_layer:
-                            async_to_sync(channel_layer.group_send)(
-                                f"user_{oldest_member.user_id}",
-                                {
-                                    "type": "promoted_to_admin",
-                                    "room_id": chat_room.id,
-                                    "room_name": chat_room.name,
-                                },
-                            )
+                        publish_to_user(
+                            oldest_member.user_id,
+                            "global.promoted_to_admin",
+                            {
+                                "room_id": chat_room.id,
+                                "room_name": chat_room.name,
+                            },
+                        )
 
             # Remove the leaving participant
             leaving_participant.delete()
 
             # Broadcast room update to remaining participants
-            channel_layer = get_channel_layer()
-            if channel_layer:
-                chat_room.refresh_from_db()
-                room_data = self.get_serializer(chat_room).data
-                async_to_sync(channel_layer.group_send)(
-                    f"chat_{chat_room.id}",
-                    {"type": "broadcast_room_updated", "room": room_data},
-                )
+            chat_room.refresh_from_db()
+            room_data = self.get_serializer(chat_room).data
+            publish_to_room(chat_room.id, "chat.room_updated", {"room": room_data})
 
             return Response({"status": "left group"}, status=status.HTTP_200_OK)
         else:
@@ -641,8 +609,8 @@ class MessageViewSet(viewsets.ModelViewSet):
 
         self._broadcast_message_event(
             message.chat_room_id,
-            "broadcast_chat_message",
-            {"payload": data},
+            "chat.message",
+            {"message": data},
         )
 
         # Send notifications to participants not in the room
@@ -658,7 +626,7 @@ class MessageViewSet(viewsets.ModelViewSet):
         updated_message = serializer.save()
         self._broadcast_message_event(
             updated_message.chat_room_id,
-            "broadcast_message_updated",
+            "chat.message_updated",
             {
                 "message": MessageSerializer(
                     updated_message, context=self.get_serializer_context()
@@ -674,67 +642,21 @@ class MessageViewSet(viewsets.ModelViewSet):
         super().perform_destroy(instance)
         self._broadcast_message_event(
             chat_room_id,
-            "broadcast_message_deleted",
+            "chat.message_deleted",
             {"message_id": message_id},
         )
 
     def _broadcast_message_event(
         self, chat_room_id: int, event_type: str, payload: dict
     ):
-        channel_layer = get_channel_layer()
-        if not channel_layer:
-            return
-        async_to_sync(channel_layer.group_send)(
-            f"chat_{chat_room_id}",
-            {"type": event_type, "room_id": chat_room_id, **payload},
-        )
+        publish_to_room(chat_room_id, event_type, payload)
 
     def _notify_participants(self, chat_room: ChatRoom, message: Message):
         """Send notifications to participants who are not currently in the chat room."""
-        channel_layer = get_channel_layer()
-        if not channel_layer:
-            return
-
-        sender = self.request.user
-        redis_conn = get_redis_connection("default")
-        presence_key = f"chat:presence:{chat_room.id}"
-
-        # Get all participants except the sender
-        participant_ids = list(
-            chat_room.participants.exclude(id=sender.id).values_list("id", flat=True)
-        )
-
-        for participant_id in participant_ids:
-            # Check if user is in the room (has presence)
-            is_in_room = redis_conn.hexists(presence_key, participant_id)
-            if is_in_room:
-                continue
-
-            # Always create or update persistent notification in DB for out-of-room participants
-            Notification.objects.update_or_create(
-                user_id=participant_id,
-                chat_room_id=chat_room.id,
-                is_read=False,
-                defaults={
-                    "content": f"New message from {sender.name}",
-                    "created_at": timezone.now(),
-                },
-            )
-
-            # Send real-time notification via WebSocket with message preview
-            async_to_sync(channel_layer.group_send)(
-                f"user_{participant_id}",
-                {
-                    "type": "new_message_notification",
-                    "chat_room_id": chat_room.id,
-                    "sender_id": sender.id,
-                    "sender_name": sender.name,
-                    "message_content": (
-                        message.content[:100] if message.content else None
-                    ),
-                    "has_attachment": bool(message.attachment),
-                },
-            )
+        message_data = MessageSerializer(
+            message, context=self.get_serializer_context()
+        ).data
+        notify_room_participants(chat_room, self.request.user, message_data)
 
 
 ### Message Read Receipt Views ###

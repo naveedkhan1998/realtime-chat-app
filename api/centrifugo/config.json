@@ -1,0 +1,67 @@
+{
+  "client": {
+    "allowed_origins": ["*"]
+  },
+  "http_api": {
+    "disabled": false
+  },
+  "health": {
+    "enabled": true
+  },
+  "rpc": {
+    "proxy": {
+      "endpoint": "http://127.0.0.1:8002/api/chat/centrifugo/rpc/",
+      "timeout": "10s"
+    },
+    "without_namespace": {
+      "proxy_enabled": true
+    }
+  },
+  "channel": {
+    "proxy": {
+      "subscribe": {
+        "endpoint": "http://127.0.0.1:8002/api/chat/centrifugo/subscribe/",
+        "timeout": "5s"
+      }
+    },
+    "without_namespace": {
+      "allow_subscribe_for_client": false,
+      "allow_publish_for_client": false
+    },
+    "namespaces": [
+      {
+        "name": "global",
+        "allow_subscribe_for_client": true,
+        "allow_publish_for_client": false,
+        "allow_presence_for_client": true,
+        "presence": true,
+        "join_leave": true,
+        "force_push_join_leave": true
+      },
+      {
+        "name": "personal",
+        "allow_subscribe_for_client": true,
+        "allow_user_limited_channels": true,
+        "allow_publish_for_client": false,
+        "allow_history_for_client": true,
+        "history_size": 20,
+        "history_ttl": "60s",
+        "force_recovery": true
+      },
+      {
+        "name": "chat",
+        "allow_subscribe_for_client": true,
+        "allow_publish_for_client": false,
+        "subscribe_proxy_enabled": true,
+        "allow_presence_for_client": true,
+        "presence": true,
+        "join_leave": true,
+        "force_push_join_leave": true,
+        "allow_history_for_client": true,
+        "history_size": 50,
+        "history_ttl": "60s",
+        "force_recovery": true
+      }
+    ]
+  }
+}

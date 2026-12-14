@@ -40,7 +40,6 @@ GOOGLE_OAUTH_CALLBACK_URL = os.getenv("GOOGLE_OAUTH_CALLBACK_URL")
 # Application definition
 
 INSTALLED_APPS = [
-    "daphne",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -49,7 +48,6 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "django_cleanup.apps.CleanupConfig",
     # Rest framework and other dependencies
-    "channels",
     "corsheaders",
     "django_filters",
     "rest_framework",
@@ -95,7 +93,7 @@ TEMPLATES = [
     },
 ]
 
-ASGI_APPLICATION = "config.asgi.application"
+WSGI_APPLICATION = "config.wsgi.application"
 
 
 # Database
@@ -137,21 +135,25 @@ else:
         }
     }
 
-if os.environ.get("REDIS_URL"):
-    CHANNEL_LAYERS = {
-        "default": {
-            "BACKEND": "channels_redis.core.RedisChannelLayer",
-            "CONFIG": {
-                "hosts": [os.environ.get("REDIS_URL")],
-            },
-        },
-    }
-else:
-    CHANNEL_LAYERS = {
-        "default": {
-            "BACKEND": "channels.layers.InMemoryChannelLayer",
-        }
-    }
+# Centrifugo v6 realtime service settings
+CENTRIFUGO_ENABLED = os.getenv("CENTRIFUGO_ENABLED", "True").lower() in [
+    "true",
+    "1",
+    "yes",
+]
+CENTRIFUGO_API_URL = os.getenv("CENTRIFUGO_API_URL", "http://127.0.0.1:8001/api")
+CENTRIFUGO_API_KEY = os.getenv(
+    "CENTRIFUGO_API_KEY", "dev-centrifugo-api-key-change-me"
+)
+CENTRIFUGO_TOKEN_HMAC_SECRET_KEY = os.getenv(
+    "CENTRIFUGO_TOKEN_HMAC_SECRET_KEY",
+    "dev-centrifugo-hmac-secret-key-32-bytes-minimum",
+)
+CENTRIFUGO_WS_URL = os.getenv(
+    "CENTRIFUGO_WS_URL",
+    "ws://localhost:8001/connection/websocket" if DEBUG else "/connection/websocket",
+)
+CENTRIFUGO_TOKEN_TTL_SECONDS = int(os.getenv("CENTRIFUGO_TOKEN_TTL_SECONDS", "900"))
 
 # Password validation
 # https://docs.djangoproject.com/en/5.1/ref/settings/#auth-password-validators
