@@ -69,8 +69,8 @@ function MessageBubble({
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
       toast({
-        title: 'COPIED TO CLIPBOARD',
-        description: 'Message text copied.',
+        title: 'Copied',
+        description: 'Message copied to clipboard.',
       });
     }
     setShowMobileDrawer(false);
@@ -79,7 +79,7 @@ function MessageBubble({
   const handleTouchStart = () => {
     longPressTimerRef.current = setTimeout(() => {
       setShowMobileDrawer(true);
-    }, 500);
+    }, 450);
   };
 
   const handleTouchEnd = () => {
@@ -137,11 +137,11 @@ function MessageBubble({
             onTouchEnd={handleTouchEnd}
             onTouchMove={handleTouchEnd}
           >
-            {/* Desktop Floating Actions Bar (Hover) */}
+            {/* Desktop Floating Actions Bar (Hover & Keyboard Focus) */}
             {!isPending && (
               <div
                 className={cn(
-                  'hidden sm:flex absolute -top-4 items-center gap-0.5 p-0.5 rounded-lg bg-card border border-border shadow-panel opacity-0 group-hover:opacity-100 transition-all duration-150 z-20',
+                  'hidden sm:flex absolute -top-3.5 items-center gap-0.5 p-0.5 rounded-lg bg-card border border-border shadow-panel opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150 z-20',
                   isSent ? 'right-2' : 'left-2'
                 )}
               >
@@ -192,13 +192,8 @@ function MessageBubble({
 
             {/* Bubble Container */}
             <div
-              onClick={() => {
-                if (window.innerWidth < 640) {
-                  setShowMobileDrawer(true);
-                }
-              }}
               className={cn(
-                'relative px-3.5 sm:px-4 py-2 sm:py-2.5 text-sm transition-all duration-150 overflow-hidden leading-relaxed break-words cursor-pointer sm:cursor-default select-text',
+                'relative px-3.5 sm:px-4 py-2 sm:py-2.5 text-sm transition-all duration-150 overflow-hidden leading-relaxed break-words select-text',
                 isSent
                   ? 'bg-foreground text-background shadow-key'
                   : 'bg-card text-foreground shadow-panel border border-border/50',

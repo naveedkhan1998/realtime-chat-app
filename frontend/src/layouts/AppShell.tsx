@@ -125,8 +125,18 @@ export default function AppShell({ isMobile }: AppShellProps) {
           className={cn(
             'relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card',
             'md:rounded-xl md:shadow-panel',
-            isMobileChatList && 'hidden'
+            isMobileChatList && 'hidden',
+            showDock &&
+              'pb-[calc(var(--dock-h)+env(safe-area-inset-bottom,0px))]'
           )}
+          style={
+            showDock
+              ? {
+                  scrollPaddingBottom:
+                    'calc(var(--dock-h) + env(safe-area-inset-bottom, 0px))',
+                }
+              : undefined
+          }
         >
           <Outlet
             context={{

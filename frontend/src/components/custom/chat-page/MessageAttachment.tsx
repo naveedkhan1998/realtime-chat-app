@@ -213,7 +213,10 @@ export function MessageAttachment({
             </div>
           </div>
         </DialogTrigger>
-        <DialogContent className="max-w-none w-screen h-[100dvh] p-0 bg-transparent border-none shadow-none [&>button]:hidden top-0 left-0 translate-x-0 translate-y-0">
+        <DialogContent
+          hideCloseButton
+          className="max-w-none max-h-none w-screen h-[100dvh] p-0 bg-transparent border-none shadow-none top-0 left-0 translate-x-0 translate-y-0"
+        >
           <DialogTitle className="hidden">Image Preview</DialogTitle>
           <ImageViewer src={url} onClose={() => setIsOpen(false)} />
         </DialogContent>

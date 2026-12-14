@@ -316,19 +316,19 @@ export default function Sidebar({
     >
       {/* Console Channel Bank Header */}
       <div className="flex items-center justify-between px-3.5 py-3 border-b border-border flex-shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <Led tone={activeVoiceRooms.length > 0 ? 'live' : 'signal'} blink={activeVoiceRooms.length > 0} />
           <div className="min-w-0">
-            <h2 className="label-engraved text-foreground tracking-[0.16em]">
-              CHANNEL BANK <span className="text-muted-foreground font-normal">/ RT-2</span>
+            <h2 className="label-engraved text-foreground tracking-[0.14em]">
+              CHATS
             </h2>
-            <p className="font-mono text-[10px] text-muted-foreground truncate">
+            <p className="font-mono text-[11px] text-muted-foreground truncate">
               {activeVoiceRooms.length > 0 ? (
                 <span className="text-live font-semibold">
-                  VOX ACTIVE: {activeVoiceRooms.length} STATION{activeVoiceRooms.length > 1 ? 'S' : ''}
+                  {activeVoiceRooms.length} active voice {activeVoiceRooms.length > 1 ? 'rooms' : 'room'}
                 </span>
               ) : (
-                `ONLINE: ${globalOnlineUsers.length} OPERATORS`
+                `${globalOnlineUsers.length} online`
               )}
             </p>
           </div>
@@ -337,29 +337,34 @@ export default function Sidebar({
         <TooltipProvider delayDuration={150}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <NavLink to="/new-chat" onClick={() => isMobile && onClose()}>
-                <button
-                  className="size-8 rounded-full key flex items-center justify-center text-foreground hover:bg-accent transition-all"
-                  aria-label="New Channel or DM"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
+              <NavLink
+                to="/new-chat"
+                onClick={() => isMobile && onClose()}
+                className="size-10 md:size-8 rounded-full key flex items-center justify-center text-foreground hover:bg-accent transition-all"
+                aria-label="New chat or group"
+              >
+                <Plus className="w-4 h-4 md:w-3.5 md:h-3.5" aria-hidden="true" />
               </NavLink>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              <span className="font-mono text-xs">OPEN NEW CHANNEL</span>
+              <span className="font-mono text-xs">New chat</span>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
       </div>
 
       {/* Recessed Search Well */}
-      <div className="px-3 pt-2.5 pb-1 flex-shrink-0">
+      <div className="px-3 pt-2.5 pb-1.5 flex-shrink-0">
         <div className="relative flex items-center group">
-          <Search className="absolute w-3.5 h-3.5 left-3 text-muted-foreground pointer-events-none group-focus-within:text-foreground" />
+          <Search
+            className="absolute w-4 h-4 md:w-3.5 md:h-3.5 left-3 text-muted-foreground pointer-events-none group-focus-within:text-foreground"
+            aria-hidden="true"
+          />
           <Input
-            placeholder="FILTER FREQUENCIES..."
-            className="h-8 text-xs font-mono tracking-wide pl-8 pr-7 placeholder:text-muted-foreground/60 rounded-lg"
+            type="search"
+            aria-label="Search chats and people"
+            placeholder="Search chats & people..."
+            className="h-10 md:h-9 text-base md:text-xs font-mono tracking-wide pl-9 md:pl-8 pr-9 placeholder:text-muted-foreground/60 rounded-lg"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
           />
@@ -367,25 +372,33 @@ export default function Sidebar({
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2 text-muted-foreground hover:text-foreground p-0.5 rounded"
+              aria-label="Clear search"
+              className="absolute right-1.5 size-7 flex items-center justify-center text-muted-foreground hover:text-foreground rounded-md"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
       </div>
 
-      {/* Mode Rocker Tabs (ALL / CHN / DMS / VOX) */}
+      {/* Mode Rocker Tabs (ALL / GROUPS / DMS / VOICE) */}
       {!searchQuery && (
         <div className="px-3 py-1 flex-shrink-0">
-          <div className="flex items-center gap-1 p-0.5 rounded-full bg-well shadow-well text-xs">
+          <div
+            role="tablist"
+            aria-label="Filter conversations"
+            className="flex items-center gap-1 p-1 rounded-full bg-well shadow-well text-xs"
+          >
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'all'}
               onClick={() => {
                 setActiveTab('all');
                 if (onClearVoiceFilter) onClearVoiceFilter();
               }}
               className={cn(
-                'flex-1 py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center',
+                'flex-1 min-h-[34px] md:min-h-[28px] py-1.5 md:py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center',
                 activeTab === 'all'
                   ? 'bg-card text-foreground shadow-key'
                   : 'text-muted-foreground hover:text-foreground'
@@ -395,27 +408,33 @@ export default function Sidebar({
             </button>
 
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'channels'}
               onClick={() => {
                 setActiveTab('channels');
                 if (onClearVoiceFilter) onClearVoiceFilter();
               }}
               className={cn(
-                'flex-1 py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center',
+                'flex-1 min-h-[34px] md:min-h-[28px] py-1.5 md:py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center',
                 activeTab === 'channels'
                   ? 'bg-card text-foreground shadow-key'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
-              CHN
+              GROUPS
             </button>
 
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'direct'}
               onClick={() => {
                 setActiveTab('direct');
                 if (onClearVoiceFilter) onClearVoiceFilter();
               }}
               className={cn(
-                'flex-1 py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center',
+                'flex-1 min-h-[34px] md:min-h-[28px] py-1.5 md:py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center',
                 activeTab === 'direct'
                   ? 'bg-card text-foreground shadow-key'
                   : 'text-muted-foreground hover:text-foreground'
@@ -425,16 +444,19 @@ export default function Sidebar({
             </button>
 
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'voice'}
               onClick={() => setActiveTab('voice')}
               className={cn(
-                'flex-1 py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center flex items-center justify-center gap-1',
+                'flex-1 min-h-[34px] md:min-h-[28px] py-1.5 md:py-1 rounded-full font-mono text-[10px] font-semibold tracking-wider transition-all text-center flex items-center justify-center gap-1',
                 activeTab === 'voice'
                   ? 'bg-live text-live-foreground shadow-key'
                   : 'text-muted-foreground hover:text-live'
               )}
             >
-              <Radio className="w-2.5 h-2.5" />
-              VOX
+              <Radio className="w-2.5 h-2.5" aria-hidden="true" />
+              VOICE
               {activeVoiceRooms.length > 0 && (
                 <span className="w-1.5 h-1.5 rounded-full bg-live animate-ping" />
               )}
@@ -442,20 +464,21 @@ export default function Sidebar({
           </div>
 
           {voiceFilterOnly && activeTab === 'voice' && (
-            <div className="flex items-center justify-between mt-1 px-1 text-[11px] font-mono text-live">
-              <span className="flex items-center gap-1">
+            <div className="flex items-center justify-between mt-1.5 px-1 text-[11px] font-mono text-live">
+              <span className="flex items-center gap-1.5">
                 <Led tone="live" blink />
-                SHOWING ACTIVE VOX ONLY
+                Active voice rooms only
               </span>
               {onClearVoiceFilter && (
                 <button
+                  type="button"
                   onClick={() => {
                     onClearVoiceFilter();
                     setActiveTab('all');
                   }}
-                  className="underline text-muted-foreground hover:text-foreground"
+                  className="underline text-muted-foreground hover:text-foreground px-1 py-0.5"
                 >
-                  RESET
+                  Clear
                 </button>
               )}
             </div>

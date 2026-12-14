@@ -149,11 +149,12 @@ function ChatInfoContent({
           </div>
           {showCloseButton && (
             <button
+              type="button"
               onClick={onClose}
-              className="size-7 rounded-md key flex items-center justify-center text-muted-foreground hover:text-foreground"
-              aria-label="Close parameters"
+              className="size-9 sm:size-7 rounded-lg sm:rounded-md key flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              aria-label="Close room info"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -464,7 +465,11 @@ export default function ChatInfoPanel({
   if (isMobile) {
     return (
       <Sheet open={isOpen} onOpenChange={open => !open && onClose()}>
-        <SheetContent side="right" className="w-full sm:max-w-md p-0 bg-card">
+        <SheetContent
+          side="right"
+          hideCloseButton
+          className="w-full sm:max-w-md p-0 bg-card"
+        >
           <SheetHeader className="sr-only">
             <SheetTitle>Channel Parameters</SheetTitle>
           </SheetHeader>

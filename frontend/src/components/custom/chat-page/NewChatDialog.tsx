@@ -101,9 +101,9 @@ export const NewChatDialog: React.FC<NewChatDialogProps> = ({ trigger }) => {
         )}
       </DialogTrigger>
 
-      <DialogContent className="w-full sm:max-w-[440px] p-0 overflow-hidden border border-border bg-card">
+      <DialogContent className="sm:max-w-[440px] p-0 gap-0 overflow-hidden border border-border bg-card">
         {/* Hardware Header Strip */}
-        <DialogHeader className="p-4 border-b border-border bg-well/50">
+        <DialogHeader className="p-4 pr-12 border-b border-border bg-well/50">
           <div className="flex items-center gap-2 mb-1">
             <span className="label-engraved text-primary font-bold">
               &sect;02 / PATCH BAY
