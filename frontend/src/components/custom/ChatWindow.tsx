@@ -431,6 +431,7 @@ export default function ChatWindow({
 
           <ChatHuddleStage
             roomId={activeChat}
+            isMobile={isMobile}
             participants={huddleUsers as any}
             isInHuddle={isHuddleActiveInThisChat}
             onJoinHuddle={() => startHuddle(activeChat)}

@@ -11,6 +11,8 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  Maximize2,
+  MessageSquare,
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
@@ -31,6 +33,7 @@ import { Led, LevelMeter, Lcd, Kbd } from '@/components/console';
 
 interface ChatHuddleStageProps {
   roomId?: number;
+  isMobile?: boolean;
   participants: Array<{ id: number; name: string; avatar: string }>;
   isInHuddle: boolean;
   onJoinHuddle: () => void;
@@ -85,6 +88,7 @@ function HuddleVideoElement({
 
 export default function ChatHuddleStage({
   roomId,
+  isMobile = false,
   participants,
   isInHuddle,
   onJoinHuddle,
@@ -107,6 +111,7 @@ export default function ChatHuddleStage({
   currentUserId,
 }: ChatHuddleStageProps) {
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isVideoMinimized, setIsVideoMinimized] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
 
   const getVideoStreamForUser = (userId: number): MediaStream | null => {
@@ -128,6 +133,15 @@ export default function ChatHuddleStage({
         .getVideoTracks()
         .some(t => t.readyState === 'live' && !t.muted)
     );
+
+  // Reset minimized state when video call ends so next video call opens full-screen on mobile
+  useEffect(() => {
+    if (!hasAnyVideo) {
+      setIsVideoMinimized(false);
+    }
+  }, [hasAnyVideo]);
+
+  const showMobileFullScreenVideo = isMobile && isInHuddle && hasAnyVideo && !isVideoMinimized;
 
   // If no one is in a huddle, don't show the stage
   if (!participants || participants.length === 0) {
@@ -196,10 +210,207 @@ export default function ChatHuddleStage({
     );
   }
 
-  // Case 2: Current user is connected to the huddle (Mixing console)
+  // Case 2: Current user is connected to the huddle
+  // Mobile full-viewport video call takeover (FaceTime-style PiP for 1-on-1, zero-overflow grid for groups)
+  const selfParticipant = participants.find(p => p.id === currentUserId);
+  const remoteParticipants = participants.filter(p => p.id !== currentUserId);
+  const isOneOnOne = remoteParticipants.length === 1;
+
+  const renderMobileVideoTile = (
+    p: { id: number; name: string; avatar: string },
+    className?: string
+  ) => {
+    const isSelf = p.id === currentUserId;
+    const isSpeaking = speakingUserIds.includes(p.id);
+    const userMuted = isSelf && isMuted;
+    const volume = volumeLevels[p.id] || 0;
+    const videoStream = getVideoStreamForUser(p.id);
+
+    return (
+      <div
+        key={p.id}
+        className={cn(
+          'relative w-full h-full rounded-2xl overflow-hidden border bg-black/80 transition-all',
+          isSpeaking ? 'border-live ring-2 ring-live/60' : 'border-white/10',
+          className
+        )}
+      >
+        {videoStream ? (
+          <HuddleVideoElement stream={videoStream} mirrored={isSelf} />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center bg-card/15 gap-2">
+            <Avatar
+              className={cn(
+                'w-16 h-16 border-2',
+                isSpeaking
+                  ? 'border-live ring-2 ring-live/40 animate-pulse'
+                  : 'border-white/20'
+              )}
+            >
+              <AvatarImage src={getAvatarUrl(p.avatar)} />
+              <AvatarFallback className="font-mono text-lg font-bold bg-well text-foreground">
+                {p.name.charAt(0).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          </div>
+        )}
+
+        <div className="absolute inset-x-0 bottom-0 px-3 py-2 bg-gradient-to-t from-black/80 via-black/40 to-transparent flex items-center justify-between gap-2">
+          <span className="font-mono text-xs font-bold text-white truncate">
+            {p.name} {isSelf && '(You)'}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {userMuted ? (
+              <span className="bg-destructive text-destructive-foreground p-1 rounded-full">
+                <MicOff className="w-3 h-3" aria-hidden="true" />
+              </span>
+            ) : (
+              <LevelMeter
+                active={isSpeaking}
+                level={isSpeaking ? Math.min(1, volume * 2) : 0}
+                bars={4}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <>
-      <div className="border-b border-border bg-well shadow-well transition-all">
+      {showMobileFullScreenVideo ? (
+        <div className="fixed inset-0 z-50 flex flex-col bg-lcd text-white h-[100dvh] w-screen overflow-hidden">
+          {/* Top Overlay Bar */}
+          <div className="shrink-0 flex items-center justify-between gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 bg-gradient-to-b from-black/70 to-transparent">
+            <div className="flex items-center gap-2 min-w-0">
+              <Led tone="live" blink />
+              <span className="font-mono text-xs font-bold text-live shrink-0">
+                LIVE
+              </span>
+              <span className="font-mono text-[11px] text-white/75 truncate">
+                {isUsingSfu ? 'SFU' : 'P2P'} · {participants.length} · {videoQualityTier}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowStatsModal(true)}
+                aria-label="Voice & video diagnostics"
+                className="size-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-live backdrop-blur-sm"
+              >
+                <Activity className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsVideoMinimized(true)}
+                aria-label="Minimize to chat"
+                className="h-10 px-3 rounded-full bg-white/10 hover:bg-white/20 flex items-center gap-1.5 font-mono text-xs font-semibold text-white backdrop-blur-sm"
+              >
+                <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                <span>Chat</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Full-Viewport Video Canvas (Zero Overflow) */}
+          <div className="flex-1 min-h-0 relative px-2.5 py-1 overflow-hidden">
+            {isOneOnOne ? (
+              <div className="relative w-full h-full">
+                {renderMobileVideoTile(remoteParticipants[0])}
+                {selfParticipant && (
+                  <div className="absolute right-3 bottom-3 w-28 aspect-[3/4] z-10 shadow-lift rounded-xl overflow-hidden">
+                    {renderMobileVideoTile(
+                      selfParticipant,
+                      'rounded-xl border-white/25'
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  'grid h-full w-full gap-2 auto-rows-fr',
+                  participants.length <= 2 ? 'grid-cols-1' : 'grid-cols-2'
+                )}
+              >
+                {participants.map(p => renderMobileVideoTile(p))}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Floating Controls Dock */}
+          <div className="shrink-0 flex items-center justify-center px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-black/70 backdrop-blur-md border border-white/15 shadow-lift">
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                aria-pressed={isMuted}
+                className={cn(
+                  'size-12 rounded-full flex items-center justify-center transition-all active:scale-95',
+                  isMuted
+                    ? 'bg-destructive text-destructive-foreground'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                )}
+              >
+                {isMuted ? (
+                  <MicOff className="w-5 h-5" aria-hidden="true" />
+                ) : (
+                  <Mic className="w-5 h-5" aria-hidden="true" />
+                )}
+              </button>
+
+              {onToggleCamera && (
+                <button
+                  type="button"
+                  onClick={onToggleCamera}
+                  aria-label={isCameraOn ? 'Turn camera off' : 'Turn camera on'}
+                  aria-pressed={isCameraOn}
+                  className={cn(
+                    'size-12 rounded-full flex items-center justify-center transition-all active:scale-95',
+                    isCameraOn
+                      ? 'bg-live text-live-foreground'
+                      : 'bg-white/15 text-white hover:bg-white/25'
+                  )}
+                >
+                  {isCameraOn ? (
+                    <Video className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <VideoOff className="w-5 h-5" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onToggleDeafen}
+                aria-label={isDeafened ? 'Undeafen audio' : 'Deafen audio'}
+                aria-pressed={isDeafened}
+                className={cn(
+                  'size-12 rounded-full flex items-center justify-center transition-all active:scale-95',
+                  isDeafened
+                    ? 'bg-destructive text-destructive-foreground'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                )}
+              >
+                <Headphones className="w-5 h-5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onLeaveHuddle}
+                aria-label="Leave call"
+                className="size-12 rounded-full bg-destructive text-destructive-foreground flex items-center justify-center transition-all active:scale-95"
+              >
+                <PhoneOff className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+      <div className="border-b border-border bg-well shadow-well transition-all shrink-0">
         <div className="px-3 sm:px-4 py-2 max-w-5xl mx-auto">
           {/* Header Control Row */}
           <div className="flex items-center justify-between gap-2">
@@ -217,6 +428,18 @@ export default function ChatHuddleStage({
 
             {/* Quick Actions Bar */}
             <div className="flex items-center gap-1 sm:gap-1.5">
+              {/* Expand back to full-screen video on mobile */}
+              {isMobile && hasAnyVideo && isVideoMinimized && (
+                <button
+                  type="button"
+                  onClick={() => setIsVideoMinimized(false)}
+                  className="h-8 px-2.5 rounded-md bg-live text-live-foreground font-mono text-[11px] font-bold flex items-center gap-1 shadow-key active:translate-y-px"
+                  aria-label="Return to full-screen video"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Video</span>
+                </button>
+              )}
               {/* Telemetry Stats */}
               <TooltipProvider>
                 <Tooltip>
@@ -357,15 +580,20 @@ export default function ChatHuddleStage({
             </div>
           </div>
 
-          {/* Participant Mixer Strips (Collapsible) */}
+          {/* Participant Mixer Strips / Desktop Video Grid (Collapsible) */}
           <AnimatePresence>
-            {!isCollapsed && (
+            {!isCollapsed && !(isMobile && hasAnyVideo && isVideoMinimized) && (
               <motion.div
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
                 transition={{ duration: 0.15 }}
-                className="overflow-hidden pt-2"
+                className={cn(
+                  'pt-2',
+                  hasAnyVideo
+                    ? 'max-h-[45vh] overflow-y-auto custom-scrollbar'
+                    : 'overflow-hidden'
+                )}
               >
                 <div
                   className={cn(
@@ -513,6 +741,7 @@ export default function ChatHuddleStage({
           </AnimatePresence>
         </div>
       </div>
+      )}
 
       {/* Diagnostics Dialog */}
       <Dialog open={showStatsModal} onOpenChange={setShowStatsModal}>
