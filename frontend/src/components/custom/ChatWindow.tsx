@@ -404,7 +404,7 @@ export default function ChatWindow({
   return (
     <>
       <div className="relative flex w-full h-full bg-card overflow-hidden">
-        <div className="relative flex flex-col flex-1 h-full">
+        <div className="relative flex flex-col flex-1 min-w-0 w-full h-full overflow-hidden">
           <ChatHeader
             activeRoom={activeRoom}
             otherParticipant={otherParticipant}
