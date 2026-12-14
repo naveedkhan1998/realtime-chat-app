@@ -75,7 +75,7 @@ export default function NavigationRail({
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
-              <span className="font-mono text-xs">CONSOLE HUB [MNK/CHAT]</span>
+              <span className="font-mono text-xs">MNK Chat Home</span>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -105,15 +105,15 @@ export default function NavigationRail({
                     )}
                     aria-label="Conversations"
                   >
-                    <MessageSquare className="w-4 h-4" />
+                    <MessageSquare className="w-4 h-4" aria-hidden="true" />
                     <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-                      MSG
+                      CHATS
                     </span>
                   </button>
                 </div>
               </TooltipTrigger>
               <TooltipContent side="right">
-                <span className="font-mono text-xs">CHANNELS & DMS</span>
+                <span className="font-mono text-xs">Chats &amp; Direct Messages</span>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -143,9 +143,10 @@ export default function NavigationRail({
                         'w-4 h-4',
                         isHuddleActive && 'animate-pulse text-live'
                       )}
+                      aria-hidden="true"
                     />
                     <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-                      VOX
+                      VOICE
                     </span>
 
                     {/* Active Voice Pill / LED */}
@@ -160,8 +161,8 @@ export default function NavigationRail({
               <TooltipContent side="right">
                 <span className="font-mono text-xs">
                   {isVoiceFilterActive
-                    ? 'FILTER: VOICE CHANNELS'
-                    : `VOICE HUDDLES (${activeVoiceCount} ACTIVE)`}
+                    ? 'Showing active voice rooms'
+                    : `Voice Huddles (${activeVoiceCount} active)`}
                 </span>
               </TooltipContent>
             </Tooltip>
@@ -182,9 +183,9 @@ export default function NavigationRail({
                     )}
                     aria-label="Notifications"
                   >
-                    <Bell className="w-4 h-4" />
+                    <Bell className="w-4 h-4" aria-hidden="true" />
                     <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-                      SIG
+                      ALERTS
                     </span>
 
                     {unreadNotificationsCount > 0 && (
@@ -198,7 +199,7 @@ export default function NavigationRail({
                 </div>
               </TooltipTrigger>
               <TooltipContent side="right">
-                <span className="font-mono text-xs">ACTIVITY & SIGNALS</span>
+                <span className="font-mono text-xs">Notifications</span>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -220,7 +221,7 @@ export default function NavigationRail({
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
-              <span className="font-mono text-xs">OPEN NEW CHANNEL [PATCH]</span>
+              <span className="font-mono text-xs">New Chat</span>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -251,7 +252,7 @@ export default function NavigationRail({
               </NavLink>
             </TooltipTrigger>
             <TooltipContent side="right">
-              <span className="font-mono text-xs">SYSTEM SETTINGS</span>
+              <span className="font-mono text-xs">Settings</span>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -290,7 +291,7 @@ export default function NavigationRail({
               </TooltipTrigger>
               <TooltipContent side="right">
                 <p className="font-bold text-xs">{user.name}</p>
-                <p className="font-mono text-[10px] text-muted-foreground">OPERATOR PROFILE</p>
+                <p className="font-mono text-[10px] text-muted-foreground">Profile</p>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -323,46 +324,53 @@ export function MobileDock({
 
   const isChatActive = location.pathname.startsWith('/chat');
   const isNotificationsActive = location.pathname === '/notifications';
+  const isSettingsActive = location.pathname === '/settings';
   const isProfileActive = location.pathname === '/profile';
 
   return (
     <nav
+      aria-label="Primary navigation"
       className={cn(
         'fixed bottom-0 left-0 right-0 z-40 md:hidden',
         'h-[calc(4rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)]',
-        'bg-card border-t border-border shadow-panel',
-        'flex items-center justify-around px-2'
+        'pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]',
+        'bg-card/95 backdrop-blur-sm border-t border-border shadow-panel',
+        'grid grid-cols-5 items-center px-1.5 gap-1'
       )}
     >
-      {/* Channels (MSG) */}
+      {/* Chats */}
       <button
+        type="button"
         onClick={() => {
           if (isVoiceFilterActive && onVoiceFilterToggle) onVoiceFilterToggle();
           navigate('/chat');
         }}
+        aria-current={isChatActive && !isVoiceFilterActive ? 'page' : undefined}
         className={cn(
-          'flex flex-col items-center justify-center py-1 px-3 rounded-lg transition-all active:scale-95',
+          'flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-all active:scale-95',
           isChatActive && !isVoiceFilterActive
-            ? 'key-signal py-1.5 px-3.5'
+            ? 'key-signal font-bold'
             : 'text-muted-foreground hover:text-foreground'
         )}
       >
-        <MessageSquare className="w-4 h-4" />
+        <MessageSquare className="w-[18px] h-[18px]" aria-hidden="true" />
         <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-          MSG
+          Chats
         </span>
       </button>
 
-      {/* Voice Huddle (VOX) */}
+      {/* Voice Huddles */}
       <button
+        type="button"
         onClick={() => {
           if (onVoiceFilterToggle) onVoiceFilterToggle();
           if (!isChatActive) navigate('/chat');
         }}
+        aria-pressed={isVoiceFilterActive}
         className={cn(
-          'flex flex-col items-center justify-center py-1 px-3 rounded-lg transition-all relative active:scale-95',
+          'flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-all relative active:scale-95',
           isVoiceFilterActive
-            ? 'bg-live text-live-foreground shadow-key py-1.5 px-3.5 font-bold'
+            ? 'bg-live text-live-foreground shadow-key font-bold'
             : isHuddleActive
               ? 'text-live font-semibold'
               : 'text-muted-foreground hover:text-foreground'
@@ -370,61 +378,84 @@ export function MobileDock({
       >
         <Radio
           className={cn(
-            'w-4 h-4',
+            'w-[18px] h-[18px]',
             isHuddleActive && 'animate-pulse text-live'
           )}
+          aria-hidden="true"
         />
         <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-          VOX
+          Voice
         </span>
         {activeVoiceCount > 0 && (
-          <span className="absolute top-1 right-2 w-2 h-2 rounded-full bg-live animate-pulse" />
+          <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-live animate-pulse" />
         )}
       </button>
 
-      {/* Activity Signals (SIG) */}
+      {/* Notifications */}
       <button
+        type="button"
         onClick={() => navigate('/notifications')}
+        aria-current={isNotificationsActive ? 'page' : undefined}
         className={cn(
-          'flex flex-col items-center justify-center py-1 px-3 rounded-lg transition-all relative active:scale-95',
+          'flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-all relative active:scale-95',
           isNotificationsActive
-            ? 'key-signal py-1.5 px-3.5'
+            ? 'key-signal font-bold'
             : 'text-muted-foreground hover:text-foreground'
         )}
       >
-        <Bell className="w-4 h-4" />
+        <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
         <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-          SIG
+          Alerts
         </span>
         {unreadNotificationsCount > 0 && (
-          <span className="absolute top-1 right-2 flex h-3.5 min-w-3.5 px-0.5 items-center justify-center rounded-full bg-primary text-[8px] font-mono font-bold text-primary-foreground">
+          <span className="absolute top-1 right-2 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-primary text-[9px] font-mono font-bold text-primary-foreground ring-2 ring-card">
             {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
           </span>
         )}
       </button>
 
-      {/* Operator Profile */}
+      {/* Settings */}
       <button
-        onClick={() => navigate('/profile')}
+        type="button"
+        onClick={() => navigate('/settings')}
+        aria-current={isSettingsActive ? 'page' : undefined}
         className={cn(
-          'flex flex-col items-center justify-center py-1 px-3 rounded-lg transition-all active:scale-95',
+          'flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-all active:scale-95',
+          isSettingsActive
+            ? 'key-signal font-bold'
+            : 'text-muted-foreground hover:text-foreground'
+        )}
+      >
+        <Settings className="w-[18px] h-[18px]" aria-hidden="true" />
+        <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
+          Settings
+        </span>
+      </button>
+
+      {/* Profile */}
+      <button
+        type="button"
+        onClick={() => navigate('/profile')}
+        aria-current={isProfileActive ? 'page' : undefined}
+        className={cn(
+          'flex flex-col items-center justify-center min-h-[44px] rounded-xl transition-all active:scale-95',
           isProfileActive
-            ? 'key-signal py-1.5 px-3.5'
+            ? 'key-signal font-bold'
             : 'text-muted-foreground hover:text-foreground'
         )}
       >
         {user ? (
-          <Avatar className="w-4 h-4 border border-border">
+          <Avatar className="w-[18px] h-[18px] border border-border">
             <AvatarImage src={getAvatarUrl(user.avatar)} alt={user.name} />
             <AvatarFallback className="text-[8px] font-bold">
               {user.name.charAt(0).toUpperCase()}
             </AvatarFallback>
           </Avatar>
         ) : (
-          <User className="w-4 h-4" />
+          <User className="w-[18px] h-[18px]" aria-hidden="true" />
         )}
         <span className="font-mono text-[9px] uppercase tracking-wider mt-0.5">
-          USER
+          Profile
         </span>
       </button>
     </nav>

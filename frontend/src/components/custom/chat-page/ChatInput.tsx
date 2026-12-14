@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Paperclip,
   Send,
@@ -59,6 +59,7 @@ export default function ChatInput({
   placeholder,
   isMobile = false,
 }: ChatInputProps) {
+  const messageInputId = useId();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
@@ -108,6 +109,10 @@ export default function ChatInput({
       return;
     }
     if (!isMobile && e.key === 'Enter' && !e.shiftKey) {
+      // IME-safe submit guard (including Safari keyCode 229 fallback)
+      if (e.nativeEvent.isComposing || e.keyCode === 229) {
+        return;
+      }
       e.preventDefault();
       handleSubmit();
     }
@@ -214,21 +219,22 @@ export default function ChatInput({
   const hasContent = Boolean(messageValue?.trim() || selectedFile);
 
   return (
-    <div className="relative px-3 sm:px-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:pb-3 pt-1 bg-card">
-      {/* Typing Indicator Status Line */}
-      <div className="h-4 sm:h-5 px-1 flex items-center justify-between mb-1">
-        {typingUsers.length > 0 ? (
-          <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-primary font-medium animate-pulse">
+    <div className="relative px-3 sm:px-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:pb-3 pt-1.5 bg-card border-t border-border/40">
+      {/* Typing Indicator Status Line (rendered only when active to save mobile space) */}
+      {typingUsers.length > 0 && (
+        <div
+          aria-live="polite"
+          className="min-h-5 px-1 flex items-center justify-between mb-1"
+        >
+          <div className="flex items-center gap-1.5 font-mono text-[11px] text-primary font-medium animate-pulse">
             <Led tone="signal" blink />
             <span>
               {typingUsers.map(u => u.name).join(', ')}{' '}
-              {typingUsers.length > 1 ? 'ARE TRANSMITTING...' : 'IS TRANSMITTING...'}
+              {typingUsers.length > 1 ? 'are typing...' : 'is typing...'}
             </span>
           </div>
-        ) : (
-          <div />
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="relative max-w-4xl mx-auto w-full">
         {/* Desktop Emoji Picker */}
@@ -255,9 +261,9 @@ export default function ChatInput({
           >
             <DrawerContent className="max-h-[60vh] pb-6">
               <DrawerHeader className="text-left pb-2">
-                <DrawerTitle className="label-engraved">SELECT SYMBOL</DrawerTitle>
+                <DrawerTitle className="label-engraved">EMOJI</DrawerTitle>
                 <DrawerDescription className="sr-only">
-                  Select an emoji symbol
+                  Choose an emoji to insert
                 </DrawerDescription>
               </DrawerHeader>
               <div className="flex justify-center px-2">
@@ -304,9 +310,9 @@ export default function ChatInput({
           {/* Drag Overlay */}
           {isDragging && (
             <div className="absolute inset-0 z-30 flex items-center justify-center gap-2 bg-well/90 pointer-events-none">
-              <Paperclip className="w-4 h-4 text-primary animate-bounce" />
+              <Paperclip className="w-4 h-4 text-primary animate-bounce" aria-hidden="true" />
               <span className="font-mono text-xs font-bold text-primary">
-                DROP PACKET TO ATTACH
+                Drop file to attach
               </span>
             </div>
           )}
@@ -316,10 +322,10 @@ export default function ChatInput({
             <div className="flex items-center justify-between px-3 py-1.5 bg-primary/15 border-b border-primary/20 text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <Led tone="signal" />
-                <span className="font-mono text-2xs uppercase tracking-wider font-bold text-primary">
-                  EDITING TRANSMISSION:
+                <span className="font-mono text-2xs uppercase tracking-wider font-bold text-primary shrink-0">
+                  Editing:
                 </span>
-                <span className="font-mono text-xs text-muted-foreground truncate max-w-[280px]">
+                <span className="font-mono text-xs text-muted-foreground truncate max-w-[260px]">
                   {editingMessage.content}
                 </span>
               </div>
@@ -327,10 +333,10 @@ export default function ChatInput({
                 <button
                   type="button"
                   onClick={onCancelEditing}
-                  className="font-mono text-[10px] text-muted-foreground hover:text-foreground flex items-center gap-1"
+                  className="font-mono text-[10px] text-muted-foreground hover:text-foreground flex items-center gap-1 shrink-0 py-1 px-1.5 rounded"
                 >
                   <Kbd>ESC</Kbd>
-                  <span>CANCEL</span>
+                  <span>Cancel</span>
                 </button>
               )}
             </div>
@@ -353,10 +359,10 @@ export default function ChatInput({
               <button
                 type="button"
                 onClick={() => setShowMobileAttachDrawer(true)}
-                className="size-9 shrink-0 rounded-lg key flex items-center justify-center p-0 text-muted-foreground hover:text-foreground active:scale-95 transition-all"
+                className="size-10 sm:size-9 shrink-0 rounded-lg key flex items-center justify-center p-0 text-muted-foreground hover:text-foreground active:scale-95 transition-all"
                 aria-label="Add attachment"
               >
-                <Paperclip className="size-4 shrink-0" />
+                <Paperclip className="size-4 shrink-0" aria-hidden="true" />
               </button>
             ) : (
               <DropdownMenu>
@@ -366,7 +372,7 @@ export default function ChatInput({
                     className="size-9 shrink-0 rounded-lg key flex items-center justify-center p-0 text-muted-foreground hover:text-foreground active:scale-95 transition-all"
                     aria-label="Add attachment"
                   >
-                    <Paperclip className="size-4 shrink-0" />
+                    <Paperclip className="size-4 shrink-0" aria-hidden="true" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
@@ -378,22 +384,26 @@ export default function ChatInput({
                     onClick={() => imageInputRef.current?.click()}
                     className="gap-2 font-mono text-xs cursor-pointer"
                   >
-                    <ImageIcon className="w-4 h-4 text-primary" />
-                    <span>PHOTO / VIDEO</span>
+                    <ImageIcon className="w-4 h-4 text-primary" aria-hidden="true" />
+                    <span>Photo or video</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => docInputRef.current?.click()}
                     className="gap-2 font-mono text-xs cursor-pointer"
                   >
-                    <FileText className="w-4 h-4 text-foreground" />
-                    <span>DOCUMENT FILE</span>
+                    <FileText className="w-4 h-4 text-foreground" aria-hidden="true" />
+                    <span>Document</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
 
             {/* Textarea */}
+            <label htmlFor={messageInputId} className="sr-only">
+              Message
+            </label>
             <textarea
+              id={messageInputId}
               {...restRegister}
               ref={e => {
                 registerRef(e);
@@ -411,18 +421,18 @@ export default function ChatInput({
                   }, 100);
                 }
               }}
-              placeholder={placeholder || 'Type message payload...'}
-              className="flex-1 min-h-[36px] max-h-[160px] py-2 px-2.5 border-0 bg-transparent focus:outline-none placeholder:text-muted-foreground/60 resize-none text-[16px] sm:text-sm leading-normal"
+              placeholder={placeholder || 'Type a message...'}
+              className="flex-1 min-h-[40px] sm:min-h-[36px] max-h-[160px] py-2 px-2.5 border-0 bg-transparent focus:outline-none placeholder:text-muted-foreground/60 resize-none text-[16px] sm:text-sm leading-normal"
               autoComplete="off"
               rows={1}
             />
 
             {/* Emoji & Send Keys */}
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-1 shrink-0">
               <button
                 type="button"
                 className={cn(
-                  'size-9 shrink-0 rounded-lg key flex items-center justify-center p-0 text-muted-foreground hover:text-foreground transition-all',
+                  'size-10 sm:size-9 shrink-0 rounded-lg key flex items-center justify-center p-0 text-muted-foreground hover:text-foreground transition-all',
                   (showEmojiPicker || showMobileEmojiDrawer) && 'bg-accent text-foreground'
                 )}
                 onClick={() => {
@@ -432,28 +442,28 @@ export default function ChatInput({
                     setShowEmojiPicker(!showEmojiPicker);
                   }
                 }}
-                aria-label="Insert emoji symbol"
+                aria-label="Insert emoji"
               >
-                <Smile className="size-4 shrink-0" />
+                <Smile className="size-4 shrink-0" aria-hidden="true" />
               </button>
 
               <button
                 type="submit"
                 className={cn(
-                  'h-9 px-3.5 rounded-lg font-mono text-xs font-bold flex items-center justify-center gap-1.5 transition-all shrink-0 active:translate-y-px',
+                  'h-10 sm:h-9 px-3.5 rounded-lg font-mono text-xs font-bold flex items-center justify-center gap-1.5 transition-all shrink-0 active:translate-y-px',
                   hasContent
                     ? 'key-signal shadow-key'
                     : 'bg-muted text-muted-foreground/40 cursor-not-allowed'
                 )}
                 disabled={!hasContent}
-                aria-label={editingMessage ? 'Save changes' : 'Transmit payload'}
+                aria-label={editingMessage ? 'Save changes' : 'Send message'}
               >
                 {editingMessage ? (
-                  <Check className="size-3.5" />
+                  <Check className="size-4 sm:size-3.5" aria-hidden="true" />
                 ) : (
                   <>
-                    <Send className="size-3.5" />
-                    <span className="hidden sm:inline-block">TX</span>
+                    <Send className="size-4 sm:size-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline-block">Send</span>
                   </>
                 )}
               </button>
@@ -465,10 +475,10 @@ export default function ChatInput({
         {!isMobile && (
           <div className="flex items-center justify-between px-2 pt-1 font-mono text-[10px] text-muted-foreground/60 select-none">
             <span>
-              <Kbd>Enter ↵</Kbd> transmit <span className="mx-1">·</span> <Kbd>Shift + Enter</Kbd> newline
+              <Kbd>Enter ↵</Kbd> send <span className="mx-1">·</span> <Kbd>Shift + Enter</Kbd> new line
             </span>
             {selectedFile && (
-              <span className="text-primary font-bold">1 PACKET STAGED</span>
+              <span className="text-primary font-bold">1 file attached</span>
             )}
           </div>
         )}
@@ -480,9 +490,9 @@ export default function ChatInput({
         >
           <DrawerContent className="pb-8">
             <DrawerHeader className="text-left pb-2">
-              <DrawerTitle className="label-engraved">ATTACH MEDIA PACKET</DrawerTitle>
+              <DrawerTitle className="label-engraved">ATTACH FILE</DrawerTitle>
               <DrawerDescription className="font-mono text-xs text-muted-foreground">
-                Select document or image to transmit
+                Choose a photo, video, or document to send
               </DrawerDescription>
             </DrawerHeader>
 
@@ -495,8 +505,8 @@ export default function ChatInput({
                   setTimeout(() => imageInputRef.current?.click(), 150);
                 }}
               >
-                <ImageIcon className="w-4 h-4 text-primary" />
-                <span>PHOTOS & VIDEOS</span>
+                <ImageIcon className="w-4 h-4 text-primary" aria-hidden="true" />
+                <span>Photos &amp; Videos</span>
               </Button>
 
               <Button
@@ -507,8 +517,8 @@ export default function ChatInput({
                   setTimeout(() => docInputRef.current?.click(), 150);
                 }}
               >
-                <FileText className="w-4 h-4" />
-                <span>DOCUMENTS & FILES</span>
+                <FileText className="w-4 h-4" aria-hidden="true" />
+                <span>Documents &amp; Files</span>
               </Button>
             </div>
           </DrawerContent>

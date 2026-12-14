@@ -11,6 +11,7 @@ import {
   PanelRight,
   MoreVertical,
   Info,
+  X,
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -113,11 +114,12 @@ export default function ChatHeader({
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           {isMobile && (
             <button
+              type="button"
               onClick={() => setActiveChat(undefined)}
-              className="size-8 rounded-full key flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0 active:scale-95 transition-all"
-              aria-label="Back to channels"
+              className="size-10 sm:size-8 rounded-full key flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0 active:scale-95 transition-all"
+              aria-label="Back to chats"
             >
-              <ArrowLeft className="w-4 h-4" />
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
 
@@ -168,27 +170,27 @@ export default function ChatHeader({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground truncate">
+              <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground truncate">
                 {isHuddleActive ? (
-                  <span className="text-live font-semibold flex items-center gap-1 truncate">
+                  <span className="text-live font-semibold flex items-center gap-1.5 truncate">
                     <Led tone="live" blink />
-                    ON AIR · {huddleUsers.length} CONNECTED
+                    In voice · {huddleUsers.length}
                   </span>
                 ) : huddleUsers.length > 0 ? (
                   <span className="text-live font-semibold flex items-center gap-1 truncate">
-                    <Radio className="w-3 h-3 text-live animate-pulse shrink-0" />
-                    VOX ACTIVE ({huddleUsers.length})
+                    <Radio className="w-3 h-3 text-live animate-pulse shrink-0" aria-hidden="true" />
+                    Voice active ({huddleUsers.length})
                   </span>
                 ) : isOnline ? (
-                  <span className="text-live flex items-center gap-1 truncate">
+                  <span className="text-live flex items-center gap-1.5 truncate">
                     <Led tone="live" />
-                    {isGroup ? `${activeMembersCount} ONLINE` : 'ONLINE'}
+                    {isGroup ? `${activeMembersCount} online` : 'Online'}
                   </span>
                 ) : (
                   <span className="text-muted-foreground/80 truncate">
                     {isGroup
-                      ? `${activeRoom?.participants.length || 0} OPERATORS`
-                      : 'OFFLINE'}
+                      ? `${activeRoom?.participants.length || 0} members`
+                      : 'Offline'}
                   </span>
                 )}
               </div>
@@ -230,20 +232,25 @@ export default function ChatHeader({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
+                    type="button"
                     onClick={onToggleMute}
                     className={cn(
-                      'size-8 rounded-full flex items-center justify-center transition-all',
+                      'size-10 sm:size-8 rounded-full flex items-center justify-center transition-all',
                       isMuted
                         ? 'bg-destructive text-destructive-foreground shadow-key'
                         : 'key text-live hover:text-live'
                     )}
                     aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
                   >
-                    {isMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                    {isMuted ? (
+                      <MicOff className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Mic className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                    )}
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
-                  <span className="font-mono text-xs">{isMuted ? 'UNMUTE [TX]' : 'MUTE [TX]'}</span>
+                  <span className="font-mono text-xs">{isMuted ? 'Unmute microphone' : 'Mute microphone'}</span>
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
@@ -258,35 +265,36 @@ export default function ChatHeader({
                     variant="destructive"
                     size="sm"
                     onClick={stopHuddle}
-                    className="h-8 px-3 font-mono text-xs font-bold gap-1.5 active:translate-y-px"
+                    className="h-10 sm:h-8 px-3 font-mono text-xs font-bold gap-1.5 active:translate-y-px"
                   >
-                    <PhoneOff className="w-3.5 h-3.5" />
-                    <span>LEAVE</span>
+                    <PhoneOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Leave</span>
                   </Button>
                 ) : huddleUsers.length > 0 ? (
                   <button
+                    type="button"
                     onClick={startHuddle}
-                    className="h-8 px-3 rounded-full bg-live text-live-foreground font-mono text-xs font-bold flex items-center gap-1.5 shadow-key active:translate-y-px"
+                    className="h-10 sm:h-8 px-3 rounded-full bg-live text-live-foreground font-mono text-xs font-bold flex items-center gap-1.5 shadow-key active:translate-y-px"
                   >
-                    <PhoneCall className="w-3.5 h-3.5 animate-pulse" />
-                    <span>JOIN ({huddleUsers.length})</span>
+                    <PhoneCall className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
+                    <span>Join ({huddleUsers.length})</span>
                   </button>
                 ) : (
                   <Button
                     onClick={startHuddle}
                     variant="outline"
                     size="sm"
-                    className="h-8 px-3 font-mono text-xs font-semibold gap-1.5"
-                    aria-label="Start voice broadcast"
+                    className="h-10 sm:h-8 px-3 font-mono text-xs font-semibold gap-1.5"
+                    aria-label="Start voice huddle"
                   >
-                    <Phone className="w-3.5 h-3.5 text-live" />
-                    <span>VOX</span>
+                    <Phone className="w-3.5 h-3.5 text-live" aria-hidden="true" />
+                    <span>Voice</span>
                   </Button>
                 )}
               </TooltipTrigger>
               <TooltipContent side="bottom">
                 <span className="font-mono text-xs">
-                  {isHuddleActive ? 'DISCONNECT HUDDLE' : 'INITIATE VOICE TRANSMISSION'}
+                  {isHuddleActive ? 'Leave voice huddle' : 'Start voice huddle'}
                 </span>
               </TooltipContent>
             </Tooltip>
@@ -298,64 +306,76 @@ export default function ChatHeader({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
+                    type="button"
                     className="size-8 rounded-full key flex items-center justify-center text-live hover:text-live transition-colors"
                     onClick={() => setShowConnectionDetails(true)}
-                    aria-label="WebRTC Telemetry"
+                    aria-label="Voice connection diagnostics"
                   >
-                    <Activity className="w-3.5 h-3.5 animate-pulse" />
+                    <Activity className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
-                  <span className="font-mono text-xs">WEBRTC DIAGNOSTICS</span>
+                  <span className="font-mono text-xs">Connection diagnostics</span>
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
           )}
 
-          {/* Parameters Panel Toggle */}
-          <TooltipProvider delayDuration={150}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  className={cn(
-                    'size-8 rounded-full flex items-center justify-center transition-all',
-                    isInfoOpen
-                      ? 'key-signal font-bold'
-                      : 'key text-muted-foreground hover:text-foreground'
-                  )}
-                  onClick={onInfoClick}
-                  aria-label="Channel parameters"
-                >
-                  <PanelRight className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                <span className="font-mono text-xs">
-                  {isInfoOpen ? 'HIDE PARAMETERS' : 'CHANNEL PARAMETERS'}
-                </span>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          {/* Room Info Panel Toggle (collapsed into overflow menu on mobile when in call) */}
+          {!(isMobile && hasActiveConnection) && (
+            <TooltipProvider delayDuration={150}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className={cn(
+                      'size-10 sm:size-8 rounded-full flex items-center justify-center transition-all',
+                      isInfoOpen
+                        ? 'key-signal font-bold'
+                        : 'key text-muted-foreground hover:text-foreground'
+                    )}
+                    onClick={onInfoClick}
+                    aria-label={isInfoOpen ? 'Hide room info' : 'Show room info'}
+                    aria-pressed={isInfoOpen}
+                  >
+                    <PanelRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <span className="font-mono text-xs">
+                    {isInfoOpen ? 'Hide room info' : 'Room info'}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
 
-          {/* Mobile Overflow Menu */}
+          {/* Mobile Overflow Menu (when in active voice call) */}
           {isMobile && hasActiveConnection && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button className="size-8 rounded-full key flex items-center justify-center text-muted-foreground hover:text-foreground">
-                  <MoreVertical className="w-3.5 h-3.5" />
+                <button
+                  type="button"
+                  aria-label="More room options"
+                  className="size-10 rounded-full key flex items-center justify-center text-muted-foreground hover:text-foreground"
+                >
+                  <MoreVertical className="w-4 h-4" aria-hidden="true" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-48">
                 <DropdownMenuItem
                   onClick={() => setShowConnectionDetails(true)}
-                  className="gap-2 text-xs font-mono"
+                  className="gap-2 text-xs font-mono min-h-[40px]"
                 >
-                  <Activity className="w-3.5 h-3.5 text-live" />
-                  <span>DIAGNOSTICS</span>
+                  <Activity className="w-3.5 h-3.5 text-live" aria-hidden="true" />
+                  <span>Diagnostics</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={onInfoClick} className="gap-2 text-xs font-mono">
-                  <Info className="w-3.5 h-3.5 text-primary" />
-                  <span>PARAMETERS</span>
+                <DropdownMenuItem
+                  onClick={onInfoClick}
+                  className="gap-2 text-xs font-mono min-h-[40px]"
+                >
+                  <Info className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                  <span>Room info</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -369,14 +389,24 @@ export default function ChatHeader({
           open={showConnectionDetails}
           onOpenChange={setShowConnectionDetails}
         >
-          <DrawerContent className="max-h-[90vh]">
-            <DrawerHeader className="pb-0 text-left">
-              <DrawerTitle className="label-engraved">NETWORK TELEMETRY</DrawerTitle>
-              <DrawerDescription className="font-mono text-xs text-muted-foreground">
-                Live WebRTC & Audio Diagnostics
-              </DrawerDescription>
+          <DrawerContent className="max-h-[85dvh] flex flex-col overflow-hidden">
+            <DrawerHeader className="pb-2 text-left shrink-0 flex flex-row items-start justify-between gap-2">
+              <div className="min-w-0">
+                <DrawerTitle className="label-engraved">VOICE DIAGNOSTICS</DrawerTitle>
+                <DrawerDescription className="font-mono text-xs text-muted-foreground">
+                  Live WebRTC &amp; audio metrics
+                </DrawerDescription>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConnectionDetails(false)}
+                aria-label="Close diagnostics"
+                className="size-9 rounded-full key flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
             </DrawerHeader>
-            <div className="px-4 pb-6 overflow-y-auto max-h-[65vh] pt-3">
+            <div className="flex-1 min-h-0 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto overflow-x-hidden pt-2">
               <WebRTCStats
                 connectionDetails={connectionDetails || {}}
                 connectedPeers={connectedPeers}
@@ -392,19 +422,19 @@ export default function ChatHeader({
           open={showConnectionDetails}
           onOpenChange={setShowConnectionDetails}
         >
-          <DialogContent className="max-w-lg p-0 bg-card overflow-hidden">
-            <DialogHeader className="p-4 border-b border-border">
-              <div className="flex items-center justify-between">
-                <div>
-                  <DialogTitle className="label-engraved">NETWORK TELEMETRY</DialogTitle>
-                  <DialogDescription className="font-mono text-xs text-muted-foreground mt-0.5">
+          <DialogContent className="w-[calc(100vw-1.5rem)] max-w-lg max-h-[85dvh] p-0 gap-0 bg-card overflow-hidden flex flex-col">
+            <DialogHeader className="p-4 pr-12 border-b border-border shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <DialogTitle className="label-engraved">VOICE DIAGNOSTICS</DialogTitle>
+                  <DialogDescription className="font-mono text-xs text-muted-foreground mt-0.5 truncate">
                     Mode: {isUsingSfu ? 'Cloudflare Edge SFU' : 'P2P Mesh'} · {connectedPeers.length} Peers
                   </DialogDescription>
                 </div>
                 <Led tone="live" blink />
               </div>
             </DialogHeader>
-            <div className="p-4">
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4">
               <WebRTCStats
                 connectionDetails={connectionDetails || {}}
                 connectedPeers={connectedPeers}
