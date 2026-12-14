@@ -22,6 +22,33 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  centrifugo:
+    image: centrifugo/centrifugo:v6
+    container_name: realtime-chat-centrifugo
+    env_file:
+      - ./.envs/.env
+    ports:
+      - "8001:8000"
+    volumes:
+      - ./api/centrifugo/config.json:/centrifugo/config.json:ro
+    entrypoint:
+      - sh
+      - -c
+      - |
+        export CENTRIFUGO_HTTP_API_KEY="$${CENTRIFUGO_API_KEY:-dev-centrifugo-api-key-change-me}"
+        export CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY="$${CENTRIFUGO_TOKEN_HMAC_SECRET_KEY:-dev-centrifugo-hmac-secret-key-32-bytes-minimum}"
+        export CENTRIFUGO_RPC_PROXY_ENDPOINT="http://api:8000/api/chat/centrifugo/rpc/"
+        export CENTRIFUGO_CHANNEL_PROXY_SUBSCRIBE_ENDPOINT="http://api:8000/api/chat/centrifugo/subscribe/"
+        unset CENTRIFUGO_API_KEY CENTRIFUGO_TOKEN_HMAC_SECRET_KEY CENTRIFUGO_API_URL CENTRIFUGO_WS_URL CENTRIFUGO_ENABLED CENTRIFUGO_TOKEN_TTL_SECONDS CENTRIFUGO_PROXY_SECRET
+        exec centrifugo -c /centrifugo/config.json
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   api:
     build:
       context: api/
@@ -29,15 +56,19 @@ services:
     container_name: realtime-chat-api
     env_file:
       - ./.envs/.env
+    environment:
+      - CENTRIFUGO_API_URL=http://centrifugo:8000/api
+      - CENTRIFUGO_WS_URL=ws://localhost:8001/connection/websocket
     volumes:
       - ./api/:/app/
     ports:
       - "8000:8000"
-
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      centrifugo:
         condition: service_healthy
 
 volumes:

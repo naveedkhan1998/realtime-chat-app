@@ -1,5 +1,10 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .centrifugo_views import (
+    CentrifugoRpcProxyView,
+    CentrifugoSubscribeProxyView,
+    RealtimeTokenView,
+)
 from .views import (
     FriendRequestViewSet,
     FriendshipViewSet,
@@ -27,4 +32,15 @@ urlpatterns = [
     path("", include(router.urls)),
     path("ice-servers/", get_ice_servers, name="ice-servers"),
     path("upload-url/", get_upload_url, name="upload-url"),
+    path("realtime-token/", RealtimeTokenView.as_view(), name="realtime-token"),
+    path(
+        "centrifugo/subscribe/",
+        CentrifugoSubscribeProxyView.as_view(),
+        name="centrifugo-subscribe-proxy",
+    ),
+    path(
+        "centrifugo/rpc/",
+        CentrifugoRpcProxyView.as_view(),
+        name="centrifugo-rpc-proxy",
+    ),
 ]

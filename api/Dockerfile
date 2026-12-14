@@ -12,9 +12,9 @@ RUN python -m venv $VENV_PATH && \
 ########## Builder ###############
 FROM base AS builder
 
-# 1. OS deps (note: libpq-dev added earlier)
+# 1. OS deps for compiling Python wheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential libpq-dev curl wget git chromium-driver \
+      build-essential libpq-dev \
   && rm -rf /var/lib/apt/lists/*
 
 # 2. Install uv **inside** the venv
@@ -30,11 +30,14 @@ RUN uv pip install --no-cache -r pyproject.toml
 FROM base AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      netcat-openbsd libpq5 \
+      netcat-openbsd libpq5 nginx \
   && rm -rf /var/lib/apt/lists/*
 
 # Copy the populated venv
 COPY --from=builder $VENV_PATH $VENV_PATH
+
+# Copy static Centrifugo v6 binary for co-located WebSocket handling on Render
+COPY --from=centrifugo/centrifugo:v6 /usr/local/bin/centrifugo /usr/local/bin/centrifugo
 
 WORKDIR /app
 COPY . /app

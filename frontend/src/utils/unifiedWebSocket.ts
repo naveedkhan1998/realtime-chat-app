@@ -1,19 +1,22 @@
 /**
- * Unified WebSocket Service - Single multiplexed connection for all real-time features.
+ * Unified WebSocket Service (Centrifugo v6) - Single multiplexed connection for all real-time features.
  *
- * This replaces the previous 3-connection architecture (WebSocketService, GlobalWebSocketService, HuddleWebSocketService)
- * with a single efficient connection that uses namespace-based message routing.
- *
- * Key improvements:
- * - Single connection instead of 3 (reduced overhead, mobile battery savings)
- * - First-message authentication (no token in URL, more secure)
- * - Server-side heartbeat with pong response
- * - Automatic presence refresh before TTL expiration
- * - Room subscription management (subscribe/unsubscribe)
- * - Event batching support for high-frequency updates
- * - Clean namespace separation (global.*, chat.*, huddle.*)
+ * Uses `centrifuge-js` over Centrifugo v6 with:
+ * - Short-lived HS256 connection JWTs minted by `/api/chat/realtime-token/`
+ * - Native Centrifugo heartbeats, automatic reconnect backoff, and missed-message recovery
+ * - Native presence + join/leave on `global:presence` and `chat:room_<id>`
+ * - User-scoped notifications & WebRTC signaling on `personal:user#<id>`
+ * - Bidirectional chat, collaboration, and huddle/SFU actions via `client.rpc(...)`
  */
 
+import {
+  Centrifuge,
+  type JoinContext,
+  type LeaveContext,
+  type PublicationContext,
+  type SubscribedContext,
+  type Subscription,
+} from 'centrifuge';
 import { Message, ChatRoom } from '@/services/chatApi';
 import { getCookie, setCookie } from '@/utils/cookie';
 
@@ -64,6 +67,17 @@ export interface GlobalNewMessageNotificationEvent {
   has_attachment?: boolean;
 }
 
+export interface GlobalRemovedFromRoomEvent {
+  type: 'global.removed_from_room';
+  room_id: number;
+}
+
+export interface GlobalPromotedToAdminEvent {
+  type: 'global.promoted_to_admin';
+  room_id: number;
+  room_name?: string;
+}
+
 export interface ChatSubscribedEvent {
   type: 'chat.subscribed';
   room_id: number;
@@ -73,6 +87,11 @@ export interface ChatSubscribedEvent {
 export interface ChatUnsubscribedEvent {
   type: 'chat.unsubscribed';
   room_id: number;
+}
+
+export interface ChatRoomUpdatedEvent {
+  type: 'chat.room_updated';
+  room: ChatRoom;
 }
 
 export interface ChatMessageEvent {
@@ -146,11 +165,9 @@ export interface HuddleSignalEvent {
   payload: HuddleSignalPayload;
 }
 
-// SFU Events (for group huddles with 3+ participants)
 export interface HuddleSfuUpgradeEvent {
   type: 'huddle.sfu_upgrade';
   room_id: number;
-  // session_id is no longer sent - each user creates their own session
 }
 
 export interface HuddleSfuSessionEvent {
@@ -162,7 +179,7 @@ export interface HuddleSfuSessionEvent {
 export interface HuddleSfuPublishAnswerEvent {
   type: 'huddle.sfu_publish_answer';
   room_id: number;
-  session_id?: string; // User's session ID (returned from server)
+  session_id?: string;
   track_name: string;
   sdp_answer: RTCSessionDescriptionInit;
   tracks: Array<{ mid: string; trackName: string }>;
@@ -223,8 +240,11 @@ export type UnifiedWebSocketEvent =
   | GlobalUserOfflineEvent
   | GlobalChatRoomCreatedEvent
   | GlobalNewMessageNotificationEvent
+  | GlobalRemovedFromRoomEvent
+  | GlobalPromotedToAdminEvent
   | ChatSubscribedEvent
   | ChatUnsubscribedEvent
+  | ChatRoomUpdatedEvent
   | ChatMessageEvent
   | ChatMessageUpdatedEvent
   | ChatMessageDeletedEvent
@@ -278,6 +298,20 @@ export interface HuddleSignalPayload {
   candidate?: RTCIceCandidateInit;
 }
 
+interface RealtimeTokenPayload {
+  enabled: boolean;
+  token: string | null;
+  ws_url: string;
+  user_channel: string;
+  global_channel: string;
+  user: UserData;
+}
+
+interface QueuedRpc {
+  method: string;
+  data: Record<string, unknown>;
+}
+
 // ==================== Connection State ====================
 
 export type ConnectionState =
@@ -293,41 +327,78 @@ export type ConnectionState =
 type EventCallback<T> = (event: T) => void;
 type AnyEventCallback = EventCallback<UnifiedWebSocketEvent>;
 
+function getApiBaseUrl(): string {
+  return (
+    import.meta.env.VITE_API_URL || 'http://localhost:8000/api/'
+  ).replace(/\/+$/, '');
+}
+
+function resolveCentrifugoWsUrl(wsUrl: string): string {
+  if (/^wss?:\/\//i.test(wsUrl)) {
+    return wsUrl;
+  }
+  const normalizedPath = wsUrl.startsWith('/') ? wsUrl : `/${wsUrl}`;
+  const apiBase = getApiBaseUrl();
+  try {
+    const parsed = new URL(apiBase);
+    const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${parsed.host}${normalizedPath}`;
+  } catch {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}${normalizedPath}`;
+  }
+}
+
+function extractUserFromClientInfo(
+  rawUser: string,
+  info: unknown
+): UserData | null {
+  if (info && typeof info === 'object') {
+    const obj = info as Partial<UserData>;
+    if (typeof obj.id === 'number' && typeof obj.name === 'string') {
+      return {
+        id: obj.id,
+        name: obj.name,
+        avatar: obj.avatar ?? null,
+      };
+    }
+  }
+  const parsedId = Number(rawUser);
+  if (!Number.isNaN(parsedId) && parsedId > 0) {
+    return { id: parsedId, name: `User ${parsedId}`, avatar: null };
+  }
+  return null;
+}
+
 // ==================== Unified WebSocket Service ====================
 
 class UnifiedWebSocketService {
   private static instance: UnifiedWebSocketService;
 
-  private socket: WebSocket | null = null;
+  private client: Centrifuge | null = null;
   private connectionState: ConnectionState = 'disconnected';
   private token: string | null = null;
+  private currentUser: UserData | null = null;
+  private userChannelName = '';
+  private globalChannelName = 'global:presence';
   private isRefreshingToken = false;
+  private isExplicitlyDisconnected = false;
+  private connectRunId = 0;
+
+  // Active Centrifugo subscriptions
+  private globalSub: Subscription | null = null;
+  private userSub: Subscription | null = null;
+  private roomSubs: Map<number, Subscription> = new Map();
 
   // Event callbacks organized by namespace
   private callbacks: Map<string, Set<AnyEventCallback>> = new Map();
 
-  // Connection management
-  private reconnectAttempts = 0;
-  private baseReconnectInterval = 1000;
-  private maxReconnectDelay = 15000;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private isExplicitlyDisconnected = false;
-
-  // Heartbeat management
-  private pingInterval: ReturnType<typeof setInterval> | null = null;
-  private lastPongTime = 0;
-  private heartbeatIntervalMs = 25000; // Send ping every 25s (server expects within 30s)
-
-  // Presence refresh
-  private presenceRefreshInterval: ReturnType<typeof setInterval> | null = null;
-  private presenceRefreshIntervalMs = 110000; // Refresh every 110s (TTL is 120s on server)
-
-  // Room subscriptions
+  // Track desired rooms & active huddle
   private subscribedRooms: Set<number> = new Set();
   private activeHuddleRoom: number | null = null;
 
-  // Message queue for offline messages
-  private messageQueue: Array<Record<string, unknown>> = [];
+  // RPC queue while connecting
+  private rpcQueue: QueuedRpc[] = [];
 
   // State change listeners
   private stateListeners: Set<(state: ConnectionState) => void> = new Set();
@@ -361,25 +432,16 @@ class UnifiedWebSocketService {
 
     try {
       const refreshToken = getCookie('refresh_token');
-      if (!refreshToken) {
-        return null;
-      }
+      if (!refreshToken) return null;
 
-      const apiBase =
-        import.meta.env.VITE_API_URL || 'http://localhost:8000/api/';
-      const url = `${apiBase.replace(/\/+$/, '')}/accounts/refresh_token/`;
-
+      const url = `${getApiBaseUrl()}/accounts/refresh_token/`;
       const response = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh: refreshToken }),
       });
 
-      if (!response.ok) {
-        return null;
-      }
+      if (!response.ok) return null;
 
       const data = await response.json();
       if (data && data.access) {
@@ -392,11 +454,41 @@ class UnifiedWebSocketService {
       }
       return null;
     } catch (e) {
-      console.error('Failed to refresh WebSocket auth token:', e);
+      console.error('Failed to refresh auth token:', e);
       return null;
     } finally {
       this.isRefreshingToken = false;
     }
+  }
+
+  private async fetchRealtimeToken(
+    retryOn401 = true
+  ): Promise<RealtimeTokenPayload | null> {
+    const accessToken = this.getToken();
+    if (!accessToken) return null;
+
+    const url = `${getApiBaseUrl()}/chat/realtime-token/`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (response.status === 401 && retryOn401) {
+      const refreshed = await this.refreshAuthToken();
+      if (refreshed) {
+        return this.fetchRealtimeToken(false);
+      }
+      return null;
+    }
+
+    if (!response.ok) {
+      throw new Error(`Realtime token request failed: HTTP ${response.status}`);
+    }
+
+    return (await response.json()) as RealtimeTokenPayload;
   }
 
   // ==================== Connection Management ====================
@@ -405,339 +497,457 @@ class UnifiedWebSocketService {
     if (typeof window === 'undefined') return;
 
     window.addEventListener('online', () => {
-      if (!this.isExplicitlyDisconnected) {
-        if (import.meta.env.DEV)
-          console.log('🌐 Network online, reconnecting immediately...');
-        this.reconnectAttempts = 0;
-        this.reconnect();
+      if (!this.isExplicitlyDisconnected && this.client) {
+        this.client.connect();
       }
     });
 
-    window.addEventListener('visibilitychange', () => {
-      if (
-        document.visibilityState === 'visible' &&
-        !this.isExplicitlyDisconnected
-      ) {
-        const isSocketHealthy =
-          this.socket &&
-          this.socket.readyState === WebSocket.OPEN &&
-          this.connectionState === 'authenticated';
-
-        if (!isSocketHealthy) {
-          if (import.meta.env.DEV)
-            console.log(
-              '👁️ Tab visible and socket unhealthy, forcing reconnect...'
-            );
-          this.reconnectAttempts = 0;
-          this.reconnect();
-        } else {
-          // Socket is open, refresh presence and verify liveness
-          this.sendPresenceHeartbeat();
-          this.sendRaw({ type: 'ping' });
-        }
+    window.addEventListener('beforeunload', () => {
+      if (this.activeHuddleRoom) {
+        void this.callRpc('huddle.leave', { room_id: this.activeHuddleRoom });
       }
     });
-  }
-
-  connect(token?: string): void {
-    if (token) {
-      this.token = token;
-    }
-
-    const currentToken = this.getToken();
-    if (!currentToken) {
-      if (import.meta.env.DEV) console.log('Cannot connect: no token available');
-      return;
-    }
-
-    if (
-      this.socket &&
-      (this.socket.readyState === WebSocket.OPEN ||
-        this.socket.readyState === WebSocket.CONNECTING) &&
-      (this.connectionState === 'authenticated' ||
-        this.connectionState === 'connecting' ||
-        this.connectionState === 'authenticating')
-    ) {
-      if (import.meta.env.DEV) console.log('Already connected or connecting');
-      return;
-    }
-
-    this.isExplicitlyDisconnected = false;
-    this.setConnectionState('connecting');
-
-    const baseUrl =
-      import.meta.env.VITE_BASE_API_URL ||
-      (typeof window !== 'undefined' ? window.location.host : 'localhost:8000');
-    const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const socketUrl = `${protocol}://${baseUrl}/ws/stream/`;
-
-    try {
-      if (this.socket) {
-        this.socket.onopen = null;
-        this.socket.onmessage = null;
-        this.socket.onerror = null;
-        this.socket.onclose = null;
-        try {
-          this.socket.close();
-        } catch {
-          // ignore
-        }
-        this.socket = null;
-      }
-
-      this.socket = new WebSocket(socketUrl);
-
-      this.socket.onopen = () => {
-        if (import.meta.env.DEV)
-          console.log('✅ WebSocket connected, authenticating...');
-        this.setConnectionState('authenticating');
-        this.reconnectAttempts = 0;
-        this.sendRaw({ type: 'auth', token: this.getToken() });
-      };
-
-      this.socket.onmessage = event => {
-        try {
-          const data = JSON.parse(event.data) as UnifiedWebSocketEvent;
-          this.handleMessage(data);
-        } catch (e) {
-          console.error('Error parsing WebSocket message:', e);
-        }
-      };
-
-      this.socket.onclose = async event => {
-        this.cleanup();
-        if (import.meta.env.DEV)
-          console.log(`❌ WebSocket disconnected code=${event.code}`);
-
-        if (!this.isExplicitlyDisconnected) {
-          if (event.code === 4001) {
-            // Token expired, attempt refresh before scheduling reconnect
-            if (import.meta.env.DEV)
-              console.log('🔄 Token rejected (4001), refreshing token...');
-            const newToken = await this.refreshAuthToken();
-            if (newToken) {
-              this.reconnectAttempts = 0;
-              this.connect(newToken);
-              return;
-            }
-          }
-          this.scheduleReconnect();
-        }
-      };
-
-      this.socket.onerror = error => {
-        console.error('WebSocket error:', error);
-        this.setConnectionState('error');
-      };
-    } catch (err) {
-      console.error('Failed to create WebSocket:', err);
-      this.setConnectionState('error');
-      this.scheduleReconnect();
-    }
-  }
-
-  disconnect(): void {
-    this.isExplicitlyDisconnected = true;
-    this.cleanup();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.socket) {
-      this.socket.onopen = null;
-      this.socket.onmessage = null;
-      this.socket.onerror = null;
-      this.socket.onclose = null;
-      try {
-        this.socket.close();
-      } catch {
-        // ignore
-      }
-      this.socket = null;
-    }
-    this.token = null;
-    this.subscribedRooms.clear();
-    this.activeHuddleRoom = null;
-    this.setConnectionState('disconnected');
-    if (import.meta.env.DEV) console.log('🛑 WebSocket disconnected manually');
-  }
-
-  private cleanup(): void {
-    this.stopHeartbeat();
-    this.stopPresenceRefresh();
-    this.setConnectionState('disconnected');
-  }
-
-  async reconnect(): Promise<void> {
-    if (this.isExplicitlyDisconnected) return;
-    this.cleanup();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-
-    const token = this.getToken();
-    if (token) {
-      this.connect(token);
-    } else {
-      const refreshedToken = await this.refreshAuthToken();
-      if (refreshedToken) {
-        this.connect(refreshedToken);
-      } else {
-        this.setConnectionState('error');
-      }
-    }
-  }
-
-  private scheduleReconnect(immediate = false): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-
-    if (this.isExplicitlyDisconnected) return;
-
-    // Exponential backoff capped at 15s with jitter, keeps retrying indefinitely
-    const backoff = Math.min(
-      this.baseReconnectInterval *
-        Math.pow(1.5, Math.min(this.reconnectAttempts, 8)),
-      this.maxReconnectDelay
-    );
-    const jitter = Math.random() * 1000;
-    const delay = immediate ? 0 : Math.round(backoff + jitter);
-
-    if (import.meta.env.DEV)
-      console.log(
-        `🔄 Reconnecting in ${delay}ms (Attempt ${this.reconnectAttempts + 1})`
-      );
-
-    this.reconnectTimer = setTimeout(async () => {
-      this.reconnectTimer = null;
-      this.reconnectAttempts++;
-      await this.reconnect();
-    }, delay);
-  }
-
-  // ==================== State Management ====================
-
-  private setConnectionState(state: ConnectionState): void {
-    if (this.connectionState === state) return;
-    this.connectionState = state;
-    this.stateListeners.forEach(listener => listener(state));
   }
 
   getConnectionState(): ConnectionState {
     return this.connectionState;
   }
 
+  isConnected(): boolean {
+    return this.connectionState === 'authenticated';
+  }
+
+  private setConnectionState(state: ConnectionState): void {
+    if (this.connectionState !== state) {
+      this.connectionState = state;
+      this.stateListeners.forEach(listener => {
+        try {
+          listener(state);
+        } catch (e) {
+          console.error('Error in state listener:', e);
+        }
+      });
+    }
+  }
+
   onConnectionStateChange(
     listener: (state: ConnectionState) => void
   ): () => void {
     this.stateListeners.add(listener);
-    return () => this.stateListeners.delete(listener);
+    listener(this.connectionState);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
   }
 
-  isAuthenticated(): boolean {
-    return this.connectionState === 'authenticated';
+  connect(token: string): void {
+    this.token = token;
+    this.isExplicitlyDisconnected = false;
+
+    if (
+      this.client &&
+      (this.connectionState === 'authenticated' ||
+        this.connectionState === 'connecting' ||
+        this.connectionState === 'authenticating')
+    ) {
+      return;
+    }
+
+    void this.initCentrifuge();
   }
 
-  // ==================== Heartbeat ====================
+  private async initCentrifuge(): Promise<void> {
+    const runId = ++this.connectRunId;
+    this.setConnectionState('connecting');
 
-  private startHeartbeat(): void {
-    this.stopHeartbeat();
-    this.lastPongTime = Date.now();
-    this.pingInterval = setInterval(() => {
-      if (Date.now() - this.lastPongTime > this.heartbeatIntervalMs * 2) {
-        // No pong received, connection might be dead
-        if (import.meta.env.DEV)
-          console.log('💔 No pong received, reconnecting...');
-        this.socket?.close();
+    try {
+      const payload = await this.fetchRealtimeToken();
+      if (runId !== this.connectRunId || this.isExplicitlyDisconnected) {
         return;
       }
-      this.sendRaw({ type: 'ping' });
-    }, this.heartbeatIntervalMs);
-  }
 
-  private stopHeartbeat(): void {
-    if (this.pingInterval) {
-      clearInterval(this.pingInterval);
-      this.pingInterval = null;
-    }
-  }
+      if (!payload || !payload.enabled || !payload.token) {
+        this.setConnectionState('error');
+        return;
+      }
 
-  // ==================== Presence Refresh ====================
+      this.currentUser = payload.user;
+      this.userChannelName = payload.user_channel;
+      this.globalChannelName = payload.global_channel || 'global:presence';
 
-  private startPresenceRefresh(): void {
-    this.stopPresenceRefresh();
-    this.presenceRefreshInterval = setInterval(() => {
-      this.sendPresenceHeartbeat();
-    }, this.presenceRefreshIntervalMs);
-  }
+      this.teardownClientOnly();
 
-  private stopPresenceRefresh(): void {
-    if (this.presenceRefreshInterval) {
-      clearInterval(this.presenceRefreshInterval);
-      this.presenceRefreshInterval = null;
-    }
-  }
+      const wsUrl = resolveCentrifugoWsUrl(payload.ws_url);
+      const client = new Centrifuge(wsUrl, {
+        token: payload.token,
+        getToken: async () => {
+          const refreshed = await this.fetchRealtimeToken();
+          if (!refreshed?.enabled || !refreshed.token) {
+            throw new Error('Unable to refresh Centrifugo token');
+          }
+          return refreshed.token;
+        },
+        minReconnectDelay: 500,
+        maxReconnectDelay: 10_000,
+      });
 
-  private sendPresenceHeartbeat(): void {
-    if (this.connectionState === 'authenticated') {
-      this.sendRaw({ type: 'presence.heartbeat' });
-    }
-  }
-
-  // ==================== Message Handling ====================
-
-  private handleMessage(data: UnifiedWebSocketEvent): void {
-    const eventType = data.type;
-
-    if (import.meta.env.DEV && eventType !== 'pong') {
-      console.log('📨 WS received:', eventType, data);
-    }
-
-    // Handle system messages
-    if (eventType === 'auth.success') {
-      this.setConnectionState('authenticated');
-      this.reconnectAttempts = 0;
-      this.startHeartbeat();
-      this.startPresenceRefresh();
-      this.flushMessageQueue();
-      // Re-subscribe to rooms that were previously subscribed
-      this.resubscribeRooms();
-    } else if (eventType === 'auth.error') {
-      if (import.meta.env.DEV)
-        console.warn('🔒 WebSocket auth.error, attempting token refresh...');
-      this.refreshAuthToken().then(newToken => {
-        if (newToken) {
-          this.reconnectAttempts = 0;
-          this.reconnect();
-        } else {
-          this.setConnectionState('error');
-          this.socket?.close();
+      client.on('connecting', () => {
+        if (this.client === client) {
+          this.setConnectionState('connecting');
         }
       });
-      return;
-    } else if (eventType === 'pong') {
-      this.lastPongTime = Date.now();
-    } else if (eventType === 'chat.subscribed') {
-      const event = data as ChatSubscribedEvent;
-      this.subscribedRooms.add(event.room_id);
-    } else if (eventType === 'chat.unsubscribed') {
-      const event = data as ChatUnsubscribedEvent;
-      this.subscribedRooms.delete(event.room_id);
+
+      client.on('connected', () => {
+        if (this.client !== client) return;
+        this.setConnectionState('authenticated');
+        this.attachCoreSubscriptions();
+        this.resubscribeRooms();
+        this.flushRpcQueue();
+      });
+
+      client.on('disconnected', () => {
+        if (this.client !== client) return;
+        this.setConnectionState('disconnected');
+      });
+
+      client.on('error', ctx => {
+        if (import.meta.env.DEV) {
+          console.warn('Centrifugo client error:', ctx);
+        }
+      });
+
+      this.client = client;
+      this.setConnectionState('authenticating');
+      client.connect();
+    } catch (e) {
+      if (runId !== this.connectRunId) return;
+      console.error('Failed to initialize Centrifugo:', e);
+      this.setConnectionState('error');
+    }
+  }
+
+  private teardownClientOnly(): void {
+    const prev = this.client;
+    this.client = null;
+    this.globalSub = null;
+    this.userSub = null;
+    this.roomSubs.clear();
+
+    if (prev) {
+      try {
+        prev.disconnect();
+      } catch {
+        // ignore teardown errors
+      }
+    }
+  }
+
+  disconnect(): void {
+    this.isExplicitlyDisconnected = true;
+    this.connectRunId++;
+
+    if (this.activeHuddleRoom) {
+      void this.callRpc('huddle.leave', { room_id: this.activeHuddleRoom });
     }
 
-    // Emit to listeners
+    this.teardownClientOnly();
+    this.subscribedRooms.clear();
+    this.activeHuddleRoom = null;
+    this.rpcQueue = [];
+    this.setConnectionState('disconnected');
+  }
+
+  reconnect(): void {
+    const activeToken = this.getToken();
+    if (!activeToken) return;
+    this.isExplicitlyDisconnected = false;
+    this.teardownClientOnly();
+    void this.initCentrifuge();
+  }
+
+  // ==================== Core Subscriptions ====================
+
+  private attachCoreSubscriptions(): void {
+    if (!this.client) return;
+
+    // 1. Global presence channel
+    if (!this.globalSub && this.globalChannelName) {
+      const sub =
+        this.client.getSubscription(this.globalChannelName) ??
+        this.client.newSubscription(this.globalChannelName);
+
+      sub.on('subscribed', () => {
+        void this.emitGlobalPresenceSnapshot(sub);
+      });
+
+      sub.on('join', (ctx: JoinContext) => {
+        const uid = Number(ctx.info.user);
+        if (!Number.isNaN(uid) && uid !== this.currentUser?.id) {
+          this.handleIncomingEvent({
+            type: 'global.user_online',
+            user_id: uid,
+          });
+        }
+      });
+
+      sub.on('leave', (ctx: LeaveContext) => {
+        const uid = Number(ctx.info.user);
+        if (!Number.isNaN(uid) && uid !== this.currentUser?.id) {
+          this.handleIncomingEvent({
+            type: 'global.user_offline',
+            user_id: uid,
+          });
+        }
+      });
+
+      this.globalSub = sub;
+      sub.subscribe();
+    }
+
+    // 2. Personal user channel (notifications, room invites, WebRTC signals)
+    if (!this.userSub && this.userChannelName) {
+      const sub =
+        this.client.getSubscription(this.userChannelName) ??
+        this.client.newSubscription(this.userChannelName);
+
+      sub.on('publication', (ctx: PublicationContext) => {
+        if (ctx.data && typeof ctx.data === 'object') {
+          this.handleIncomingEvent(ctx.data as UnifiedWebSocketEvent);
+        }
+      });
+
+      this.userSub = sub;
+      sub.subscribe();
+    }
+  }
+
+  private async emitGlobalPresenceSnapshot(sub: Subscription): Promise<void> {
+    try {
+      const presenceResult = await sub.presence();
+      const onlineIds = new Set<number>();
+      for (const clientInfo of Object.values(presenceResult.clients)) {
+        const uid = Number(clientInfo.user);
+        if (!Number.isNaN(uid) && uid > 0) {
+          onlineIds.add(uid);
+        }
+      }
+      if (this.currentUser) {
+        onlineIds.add(this.currentUser.id);
+        this.handleIncomingEvent({
+          type: 'auth.success',
+          user: this.currentUser,
+          online_users: Array.from(onlineIds),
+        });
+      } else {
+        this.handleIncomingEvent({
+          type: 'global.online_users',
+          online_users: Array.from(onlineIds),
+        });
+      }
+    } catch (e) {
+      if (import.meta.env.DEV) {
+        console.warn('Failed to fetch global presence:', e);
+      }
+      if (this.currentUser) {
+        this.handleIncomingEvent({
+          type: 'auth.success',
+          user: this.currentUser,
+          online_users: [this.currentUser.id],
+        });
+      }
+    }
+  }
+
+  // ==================== Room Subscriptions ====================
+
+  private attachRoomSubscription(roomId: number): void {
+    if (!this.client || this.roomSubs.has(roomId)) return;
+
+    const channel = `chat:room_${roomId}`;
+    const sub =
+      this.client.getSubscription(channel) ??
+      this.client.newSubscription(channel);
+
+    sub.on('subscribed', (ctx: SubscribedContext) => {
+      void this.handleRoomSubscribed(roomId, sub, ctx);
+    });
+
+    sub.on('publication', (ctx: PublicationContext) => {
+      if (!ctx.data || typeof ctx.data !== 'object') return;
+      const event = ctx.data as UnifiedWebSocketEvent;
+      if (
+        event.type === 'huddle.sfu_track_added' &&
+        event.user_id === this.currentUser?.id
+      ) {
+        return;
+      }
+      this.handleIncomingEvent(event);
+    });
+
+    sub.on('join', (ctx: JoinContext) => {
+      const user = extractUserFromClientInfo(ctx.info.user, ctx.info.chanInfo ?? ctx.info.connInfo);
+      if (user) {
+        this.handleIncomingEvent({
+          type: 'chat.presence_update',
+          room_id: roomId,
+          action: 'join',
+          user,
+        });
+      }
+    });
+
+    sub.on('leave', (ctx: LeaveContext) => {
+      const user = extractUserFromClientInfo(ctx.info.user, ctx.info.chanInfo ?? ctx.info.connInfo);
+      if (user) {
+        this.handleIncomingEvent({
+          type: 'chat.presence_update',
+          room_id: roomId,
+          action: 'leave',
+          user,
+        });
+      }
+    });
+
+    sub.on('error', ctx => {
+      if (import.meta.env.DEV) {
+        console.warn(`Room ${roomId} subscription error:`, ctx);
+      }
+    });
+
+    this.roomSubs.set(roomId, sub);
+    sub.subscribe();
+  }
+
+  private async handleRoomSubscribed(
+    roomId: number,
+    sub: Subscription,
+    ctx: SubscribedContext
+  ): Promise<void> {
+    let users: UserData[] = [];
+    try {
+      const presenceResult = await sub.presence();
+      const byId = new Map<number, UserData>();
+      for (const clientInfo of Object.values(presenceResult.clients)) {
+        const u = extractUserFromClientInfo(
+          clientInfo.user,
+          clientInfo.chanInfo ?? clientInfo.connInfo
+        );
+        if (u) {
+          byId.set(u.id, u);
+        }
+      }
+      users = Array.from(byId.values());
+    } catch {
+      if (this.currentUser) {
+        users = [this.currentUser];
+      }
+    }
+
+    const totalCount = users.length;
+    const truncated = totalCount > 50;
+    const presence: PresenceState = {
+      count: totalCount,
+      users: truncated ? users.slice(0, 50) : users,
+      truncated,
+    };
+
+    this.handleIncomingEvent({
+      type: 'chat.subscribed',
+      room_id: roomId,
+      presence,
+    });
+
+    // Hydrate initial room state returned by Django's subscribe proxy
+    if (ctx.data && typeof ctx.data === 'object') {
+      const initData = ctx.data as {
+        collab_state?: string | null;
+        cursor_state?: Record<number, CursorPosition>;
+        huddle_participants?: HuddleParticipant[];
+      };
+
+      if (typeof initData.collab_state === 'string') {
+        this.handleIncomingEvent({
+          type: 'chat.collab_state',
+          room_id: roomId,
+          content: initData.collab_state,
+        });
+      }
+      if (
+        initData.cursor_state &&
+        Object.keys(initData.cursor_state).length > 0
+      ) {
+        this.handleIncomingEvent({
+          type: 'chat.cursor_state',
+          room_id: roomId,
+          cursors: initData.cursor_state,
+        });
+      }
+      if (
+        Array.isArray(initData.huddle_participants) &&
+        initData.huddle_participants.length > 0
+      ) {
+        this.handleIncomingEvent({
+          type: 'chat.huddle_participants',
+          room_id: roomId,
+          participants: initData.huddle_participants,
+        });
+      }
+    }
+  }
+
+  private resubscribeRooms(): void {
+    this.subscribedRooms.forEach(roomId => {
+      this.attachRoomSubscription(roomId);
+    });
+
+    if (this.activeHuddleRoom) {
+      this.joinHuddle(this.activeHuddleRoom);
+    }
+  }
+
+  subscribeToRoom(roomId: number): void {
+    this.subscribedRooms.add(roomId);
+    if (this.connectionState === 'authenticated') {
+      this.attachRoomSubscription(roomId);
+    }
+  }
+
+  unsubscribeFromRoom(roomId: number): void {
+    this.subscribedRooms.delete(roomId);
+    const sub = this.roomSubs.get(roomId);
+    if (sub) {
+      this.roomSubs.delete(roomId);
+      try {
+        sub.unsubscribe();
+        this.client?.removeSubscription(sub);
+      } catch {
+        // ignore teardown errors
+      }
+      this.handleIncomingEvent({ type: 'chat.unsubscribed', room_id: roomId });
+    }
+  }
+
+  getSubscribedRooms(): number[] {
+    return Array.from(this.subscribedRooms);
+  }
+
+  isSubscribedToRoom(roomId: number): boolean {
+    return this.subscribedRooms.has(roomId);
+  }
+
+  // ==================== Event Dispatching ====================
+
+  private handleIncomingEvent(data: UnifiedWebSocketEvent): void {
+    const eventType = data.type;
+    if (!eventType) return;
+
     this.emit(eventType, data);
 
-    // Also emit to namespace listeners (e.g., 'chat.*' listeners get all chat events)
     const namespace = eventType.split('.')[0];
     if (namespace !== eventType) {
       this.emit(`${namespace}.*`, data);
     }
 
-    // Emit to wildcard listeners
     this.emit('*', data);
   }
 
@@ -754,8 +964,6 @@ class UnifiedWebSocketService {
     }
   }
 
-  // ==================== Event Subscription ====================
-
   on<T extends UnifiedWebSocketEvent['type']>(
     eventType: T | `${string}.*` | '*',
     callback: EventCallback<Extract<UnifiedWebSocketEvent, { type: T }>>
@@ -765,7 +973,6 @@ class UnifiedWebSocketService {
     }
     this.callbacks.get(eventType)!.add(callback as AnyEventCallback);
 
-    // Return unsubscribe function
     return () => {
       const callbacks = this.callbacks.get(eventType);
       if (callbacks) {
@@ -790,87 +997,60 @@ class UnifiedWebSocketService {
     }
   }
 
-  // ==================== Sending Messages ====================
+  // ==================== RPC Helper ====================
 
-  private sendRaw(data: Record<string, unknown>): boolean {
-    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-      try {
-        this.socket.send(JSON.stringify(data));
-        return true;
-      } catch (e) {
-        console.error('WebSocket send error:', e);
-        return false;
+  private async callRpc(
+    method: string,
+    data: Record<string, unknown>
+  ): Promise<unknown> {
+    if (!this.client || this.connectionState !== 'authenticated') {
+      this.rpcQueue.push({ method, data });
+      return null;
+    }
+
+    try {
+      const result = await this.client.rpc(method, data);
+      const responseData = result?.data;
+      if (
+        responseData &&
+        typeof responseData === 'object' &&
+        'type' in responseData
+      ) {
+        this.handleIncomingEvent(responseData as UnifiedWebSocketEvent);
+      }
+      return responseData;
+    } catch (e) {
+      if (import.meta.env.DEV) {
+        console.warn(`Centrifugo RPC ${method} failed:`, e);
+      }
+      return null;
+    }
+  }
+
+  private flushRpcQueue(): void {
+    while (this.rpcQueue.length > 0) {
+      const item = this.rpcQueue.shift();
+      if (item) {
+        void this.callRpc(item.method, item.data);
       }
     }
-    return false;
   }
 
   send(data: Record<string, unknown>): boolean {
-    if (this.connectionState !== 'authenticated') {
-      // Queue message for later
-      this.messageQueue.push(data);
-      if (import.meta.env.DEV) {
-        console.warn('WebSocket not authenticated, message queued');
-      }
-      return false;
-    }
-    return this.sendRaw(data);
-  }
-
-  private flushMessageQueue(): void {
-    while (this.messageQueue.length > 0) {
-      const message = this.messageQueue.shift();
-      if (message) {
-        this.sendRaw(message);
-      }
-    }
-  }
-
-  private resubscribeRooms(): void {
-    // Re-subscribe to all tracked rooms after authentication
-    this.subscribedRooms.forEach(roomId => {
-      this.send({ type: 'chat.subscribe', room_id: roomId });
-    });
-
-    // Rejoin huddle if was active
-    if (this.activeHuddleRoom) {
-      this.joinHuddle(this.activeHuddleRoom);
-    }
-  }
-
-  // ==================== Room Subscription ====================
-
-  subscribeToRoom(roomId: number): void {
-    this.subscribedRooms.add(roomId);
-    if (this.connectionState === 'authenticated') {
-      this.send({ type: 'chat.subscribe', room_id: roomId });
-    }
-  }
-
-  unsubscribeFromRoom(roomId: number): void {
-    this.subscribedRooms.delete(roomId);
-    if (this.connectionState === 'authenticated') {
-      this.send({ type: 'chat.unsubscribe', room_id: roomId });
-    }
-  }
-
-  getSubscribedRooms(): number[] {
-    return Array.from(this.subscribedRooms);
-  }
-
-  isSubscribedToRoom(roomId: number): boolean {
-    return this.subscribedRooms.has(roomId);
+    const method = typeof data.type === 'string' ? data.type : '';
+    if (!method) return false;
+    void this.callRpc(method, data);
+    return this.connectionState === 'authenticated';
   }
 
   // ==================== Chat Actions ====================
 
   sendMessage(roomId: number, content: string): void {
-    this.send({ type: 'chat.send_message', room_id: roomId, content });
+    void this.callRpc('chat.send_message', { room_id: roomId, content });
   }
 
   editMessage(roomId: number, messageId: number, content: string): void {
-    this.send({
-      type: 'chat.edit_message',
+    void this.callRpc('chat.edit_message', {
       room_id: roomId,
       message_id: messageId,
       content,
@@ -878,25 +1058,27 @@ class UnifiedWebSocketService {
   }
 
   deleteMessage(roomId: number, messageId: number): void {
-    this.send({
-      type: 'chat.delete_message',
+    void this.callRpc('chat.delete_message', {
       room_id: roomId,
       message_id: messageId,
     });
   }
 
   sendTypingStatus(roomId: number, isTyping: boolean): void {
-    this.send({ type: 'chat.typing', room_id: roomId, is_typing: isTyping });
+    void this.callRpc('chat.typing', {
+      room_id: roomId,
+      is_typing: isTyping,
+    });
   }
 
   // ==================== Collaboration Actions ====================
 
   sendCollabUpdate(roomId: number, content: string): void {
-    this.send({ type: 'chat.collab_update', room_id: roomId, content });
+    void this.callRpc('chat.collab_update', { room_id: roomId, content });
   }
 
   sendCursorUpdate(roomId: number, cursor: CursorPosition): void {
-    this.send({ type: 'chat.cursor_update', room_id: roomId, cursor });
+    void this.callRpc('chat.cursor_update', { room_id: roomId, cursor });
   }
 
   // ==================== Huddle Actions ====================
@@ -906,31 +1088,39 @@ class UnifiedWebSocketService {
       this.leaveHuddle();
     }
     this.activeHuddleRoom = roomId;
-    this.send({ type: 'huddle.join', room_id: roomId });
+    void this.callRpc('huddle.join', { room_id: roomId }).then(res => {
+      if (
+        res &&
+        typeof res === 'object' &&
+        (res as { sfu_upgrade?: boolean }).sfu_upgrade
+      ) {
+        this.handleIncomingEvent({
+          type: 'huddle.sfu_upgrade',
+          room_id: roomId,
+        });
+      }
+    });
   }
 
   leaveHuddle(): void {
     if (!this.activeHuddleRoom) return;
-    this.send({ type: 'huddle.leave', room_id: this.activeHuddleRoom });
+    const roomId = this.activeHuddleRoom;
     this.activeHuddleRoom = null;
+    void this.callRpc('huddle.leave', { room_id: roomId });
   }
 
   sendHuddleSignal(targetId: number, payload: HuddleSignalPayload): void {
     if (!this.activeHuddleRoom) return;
-    this.send({
-      type: 'huddle.signal',
+    void this.callRpc('huddle.signal', {
       room_id: this.activeHuddleRoom,
       target_id: targetId,
       payload,
     });
   }
 
-  // SFU Actions (for group huddles)
-  // Note: session_id is managed by the server - each user gets their own session
   sendSfuPublish(trackName: string, sdpOffer: string): void {
     if (!this.activeHuddleRoom) return;
-    this.send({
-      type: 'huddle.sfu_publish',
+    void this.callRpc('huddle.sfu_publish', {
       room_id: this.activeHuddleRoom,
       track_name: trackName,
       sdp_offer: sdpOffer,
@@ -939,16 +1129,14 @@ class UnifiedWebSocketService {
 
   sendSfuSubscribe(): void {
     if (!this.activeHuddleRoom) return;
-    this.send({
-      type: 'huddle.sfu_subscribe',
+    void this.callRpc('huddle.sfu_subscribe', {
       room_id: this.activeHuddleRoom,
     });
   }
 
   sendSfuRenegotiate(sdpAnswer: string): void {
     if (!this.activeHuddleRoom) return;
-    this.send({
-      type: 'huddle.sfu_renegotiate',
+    void this.callRpc('huddle.sfu_renegotiate', {
       room_id: this.activeHuddleRoom,
       sdp_answer: sdpAnswer,
     });
@@ -961,7 +1149,11 @@ class UnifiedWebSocketService {
   // ==================== Global Actions ====================
 
   refreshOnlineUsers(): void {
-    this.send({ type: 'global.refresh' });
+    if (this.globalSub) {
+      void this.emitGlobalPresenceSnapshot(this.globalSub);
+    } else {
+      void this.callRpc('global.refresh', {});
+    }
   }
 }
 

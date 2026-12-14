@@ -445,8 +445,8 @@ def mark_message_read(request, message_id):
 @require_POST
 def send_message_with_attachment(request, room_id):
     """Send a message with file attachment"""
-    from channels.layers import get_channel_layer
-    from asgiref.sync import async_to_sync
+    from apps.chat.centrifugo_views import notify_room_participants
+    from apps.chat.realtime import publish_to_room
     from apps.chat.serializers import MessageSerializer
 
     room = get_object_or_404(ChatRoom, id=room_id)
@@ -485,35 +485,12 @@ def send_message_with_attachment(request, room_id):
         attachment_type=attachment_type,
     )
 
-    # Broadcast via WebSocket
-    channel_layer = get_channel_layer()
+    # Broadcast via Centrifugo
     message_data = MessageSerializer(message).data
-
-    async_to_sync(channel_layer.group_send)(
-        f"chat_{room_id}",
-        {
-            "type": "broadcast_chat_message",
-            "room_id": room_id,
-            "payload": message_data,
-        },
-    )
+    publish_to_room(room_id, "chat.message", {"message": message_data})
 
     # Notify other participants not in the room
-    participants = ChatRoomParticipant.objects.filter(chat_room=room).exclude(
-        user=request.user
-    )
-    for participant in participants:
-        async_to_sync(channel_layer.group_send)(
-            f"user_{participant.user_id}",
-            {
-                "type": "new_message_notification",
-                "chat_room_id": room_id,
-                "sender_id": request.user.id,
-                "sender_name": request.user.name,
-                "message_content": content[:100] if content else None,
-                "has_attachment": bool(attachment),
-            },
-        )
+    notify_room_participants(room, request.user, message_data)
 
     return JsonResponse({"success": True, "message_id": message.id})
 
@@ -522,8 +499,7 @@ def send_message_with_attachment(request, room_id):
 @require_http_methods(["DELETE"])
 def delete_message(request, message_id):
     """Delete a message"""
-    from channels.layers import get_channel_layer
-    from asgiref.sync import async_to_sync
+    from apps.chat.realtime import publish_to_room
 
     message = get_object_or_404(Message, id=message_id, sender=request.user)
     room_id = message.chat_room_id
@@ -531,16 +507,8 @@ def delete_message(request, message_id):
     # Delete the message
     message.delete()
 
-    # Broadcast deletion via WebSocket
-    channel_layer = get_channel_layer()
-    async_to_sync(channel_layer.group_send)(
-        f"chat_{room_id}",
-        {
-            "type": "broadcast_message_deleted",
-            "room_id": room_id,
-            "message_id": message_id,
-        },
-    )
+    # Broadcast deletion via Centrifugo
+    publish_to_room(room_id, "chat.message_deleted", {"message_id": message_id})
 
     return HttpResponse("")
 
